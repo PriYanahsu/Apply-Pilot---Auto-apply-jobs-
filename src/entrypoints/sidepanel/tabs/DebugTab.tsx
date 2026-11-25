@@ -13,6 +13,7 @@ import { sendToBackground, type PanelCommand } from '../../../shared/messages';
 import { Button, Message, Section, Toggle } from '../ui';
 import LogsViewer from './debug/LogsViewer';
 import { AiCallsList, SnapshotsList } from './debug/EvidenceLists';
+import CompanyHostReport from './debug/CompanyHostReport';
 
 const STEP_BUTTONS: { label: string; step: StepName }[] = [
   { label: 'Check login', step: 'CHECK_LOGIN' },
@@ -60,6 +61,7 @@ export default function DebugTab() {
         </div>
       </Section>
       <Message text={message.text} kind={message.kind} />
+      <CompanyHostReport />
       <LogsViewer platform={settings.platform} />
       <SnapshotsList platform={settings.platform} />
       <AiCallsList platform={settings.platform} />

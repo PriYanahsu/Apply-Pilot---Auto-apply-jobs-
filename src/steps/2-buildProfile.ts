@@ -13,7 +13,7 @@ import { askGemini } from '../ai/gemini';
 import { naukriProfileParserPrompt, resumeParserPrompt, type ParsedNaukriProfile, type ParsedResume } from '../ai/profilePrompts';
 import { NAUKRI_PROFILE_URL } from '../config';
 import { db, getSettings, saveSettings } from '../db/database';
-import type { CandidateProfile, FactSource, Facts, ProfileConflict, Skill, WorkEntry } from '../db/types';
+import type { CandidateProfile, EducationEntry, FactSource, Facts, ProfileConflict, Skill, WorkEntry } from '../db/types';
 import { normalizeSkill } from '../matching/skillSynonyms';
 import { fillSkillYears } from '../matching/workHistory';
 import { isLoginUrl, navigateWorkerTab, sendToContent } from '../orchestrator/workerTab';
@@ -89,6 +89,19 @@ export function mergeFacts(resume: ParsedResume, naukri: ParsedNaukriProfile, sc
   pick('noticePeriodDays', resume.noticePeriodDays, naukri.noticePeriodDays ?? scraped.noticePeriodDays);
   pick('dateOfBirth', resume.dateOfBirth, naukri.dateOfBirth);
   pick('gender', resume.gender, naukri.gender);
+  // Company-website forms: only the resume states these.
+  pick('firstName', resume.firstName, null);
+  pick('lastName', resume.lastName, null);
+  pick('linkedinUrl', resume.linkedinUrl, null);
+  pick('githubUrl', resume.githubUrl, null);
+  pick('portfolioUrl', resume.portfolioUrl, null);
+  pick('city', resume.city, null);
+  pick('state', resume.state, null);
+  pick('postalCode', resume.postalCode, null);
+  pick('country', resume.country, null);
+  pick('languages', resume.languages.length > 0 ? resume.languages : null, null);
+  const current = resume.workHistory.find((entry) => entry.end === 'present');
+  pick('currentCompany', current?.company, null);
   return { autoFacts, factSources };
 }
 
@@ -106,6 +119,19 @@ function findConflicts(resume: ParsedResume, naukri: ParsedNaukriProfile): Profi
 export function toWorkHistory(resume: ParsedResume): WorkEntry[] {
   return resume.workHistory.map((entry) => ({
     title: entry.title, company: entry.company, start: entry.start ?? undefined, end: entry.end ?? undefined, skills: entry.skills,
+    ...(entry.location ? { location: entry.location } : {}), ...(entry.description ? { description: entry.description } : {}),
+  }));
+}
+
+/** The parser's education list without nulls. Years become 'YYYY' strings. */
+export function toEducation(resume: ParsedResume): EducationEntry[] {
+  return resume.education.map((entry) => ({
+    degree: entry.degree,
+    ...(entry.field ? { field: entry.field } : {}),
+    ...(entry.institution ? { institution: entry.institution } : {}),
+    ...(entry.startYear ? { start: String(entry.startYear) } : {}),
+    ...(entry.year ? { end: String(entry.year) } : {}),
+    ...(entry.grade ? { grade: entry.grade } : {}),
   }));
 }
 
@@ -128,6 +154,8 @@ export function mergeProfile(resume: ParsedResume, naukri: ParsedNaukriProfile, 
     searchKeywords: resume.searchKeywords,
     workHistory,
     domains: resume.domains,
+    education: toEducation(resume),
+    certifications: resume.certifications,
     resumeText,
     naukriProfileText: scraped.fullText,
     conflicts: findConflicts(resume, naukri),

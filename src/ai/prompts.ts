@@ -2,13 +2,14 @@
  * FILE: ai/prompts.ts
  * WHAT: The three Gemini prompts from BUILD_PROMPT §7 as plain functions. Each returns the text,
  *       Gemini's responseSchema, and the matching Zod schema.
- *       P2 = job match scorer (batched), P3 = screening-question answerer. (P1 lives in ai/profilePrompts.ts.)
+ *       P2 = job match scorer (batched), P3 = screening-question answerer,
+ *       P4 = company-website form filler (every open question on one form page in one call). (P1 lives in ai/profilePrompts.ts.)
  * CALLED BY: steps/2-buildProfile.ts, steps/6-scoreJobs.ts, steps/8-applyToJob.ts
  * IF IT BREAKS: wrong scores -> tune P2's scoring guide; made-up answers -> tighten P3's rules.
  */
 import { z } from 'zod';
 import { JOB_DESCRIPTION_CHARS_FOR_SCORING, PROFILE_CHARS_FOR_RECHECK, RESUME_CHARS_FOR_ANSWERS } from '../config';
-import type { CandidateProfile, Facts, Job } from '../db/types';
+import type { CandidateProfile, EducationEntry, Facts, Job } from '../db/types';
 import { workHistoryText } from '../matching/workHistory';
 import type { GeminiPrompt } from './gemini';
 
@@ -47,6 +48,7 @@ export function jobScorerPrompt(profile: CandidateProfile, jobs: Job[]): GeminiP
   }));
   return {
     promptName: 'P2-score',
+    long: true,
     system: `You are a strict technical recruiter. You score how well a candidate fits each job, using ONLY evidence
 in the candidate's profile. Score honestly; a wrong application wastes the candidate's daily limit and reputation.
 
@@ -190,5 +192,102 @@ Return JSON: { "answer": string[], "confidence": number (0-1), "basis": "which f
       required: ['answer', 'confidence', 'basis'],
     },
     zodSchema: answerSchema,
+  };
+}
+
+// ---------------- P4: company-website form page ----------------
+const formAnswerSchema = z.object({
+  answers: z.array(z.object({
+    key: z.string(),
+    answer: z.array(z.string()),
+    confidence: z.number().min(0).max(1),
+    basis: z.string(),
+  })),
+});
+export type FormAnswers = z.infer<typeof formAnswerSchema>;
+
+export interface FormPromptField {
+  key: string;
+  label: string;
+  kind: string;
+  options: string[];
+  section: string;
+  required: boolean;
+  placeholder: string;
+  maxChars: number;
+}
+
+export interface FormPromptInput {
+  facts: Facts;
+  profile: CandidateProfile;
+  jobTitle: string;
+  company: string;
+  jobDescription: string;
+  fields: FormPromptField[];
+  autoAnswerPreferences: boolean;
+  aboutMe: string;
+  profileText: string;
+}
+
+function educationText(education: EducationEntry[] | undefined): string {
+  if (!education || education.length === 0) return 'not read';
+  return education.map((entry) => [entry.degree, entry.field, entry.institution, [entry.start, entry.end].filter(Boolean).join('-'), entry.grade].filter(Boolean).join(' | ')).join('\n');
+}
+
+export function formFillPrompt(input: FormPromptInput): GeminiPrompt<FormAnswers> {
+  return {
+    promptName: 'P4-form',
+    long: true,
+    system: `You fill a job application form on a company's website for a candidate. You get every open question on
+one page at once. Answer each from the candidate's facts, resume and profile. Never invent employers, degrees,
+dates, numbers, certifications or skills. Nobody reviews your answers before they are sent.
+
+Rules:
+- One entry per question key. If a fact is truly absent everywhere, return answer [] and confidence 0 - never guess
+  personal numbers (salary, notice days, dates, IDs, scores).
+- Option questions (select / custom_select / radio): copy ONE option exactly as written in OPTIONS (several only for
+  checkbox). Choosing the closest option to the resume is fine; confidence = how well it fits.
+- Numbers: digits only, in the unit the question asks ("12" for LPA, "1200000" for an annual amount in rupees).
+- Dates: in the format shown in PLACEHOLDER, else MM/YYYY.
+- Yes/No: "Yes" or "No". Willingness questions (relocate, shifts, travel, office, background check, immediate
+  joining) ${input.autoAnswerPreferences ? '-> "Yes" unless the facts say otherwise' : '-> only from the facts'}.
+- Free text: plain and professional, every skill / company / number you mention must be in the resume or profile.
+  Short questions: a few words. "Why this company / role", "tell us about yourself", "cover letter": 2-5 sentences
+  from the resume and the job, within MAX CHARS. No buzzwords, no brackets, no placeholders like [Company].
+- Questions about legal matters (criminal record, government employment, relatives at the company, non-compete):
+  answer only if the facts or profile state it; otherwise confidence 0.`,
+    user: `CANDIDATE FACTS: ${JSON.stringify(input.facts)}
+CURRENT TITLE: ${input.profile.currentTitle} | TOTAL EXPERIENCE: ${input.profile.totalExperienceYears} yrs
+SKILLS: ${profileSkillsText(input.profile)}
+WORK HISTORY (newest first):
+${workHistoryText(input.profile.workHistory)}
+EDUCATION:
+${educationText(input.profile.education)}
+CERTIFICATIONS: ${(input.profile.certifications ?? []).join(', ') || 'none listed'}
+${input.aboutMe ? `CANDIDATE'S OWN "ABOUT ME" (use it, shorten if needed): ${input.aboutMe}\n` : ''}RESUME (excerpt): ${input.profile.resumeText.slice(0, RESUME_CHARS_FOR_ANSWERS)}
+PROFILE (excerpt): ${input.profileText.slice(0, RESUME_CHARS_FOR_ANSWERS / 2)}
+
+JOB: ${input.jobTitle} at ${input.company}
+JOB DESCRIPTION (excerpt): ${input.jobDescription.slice(0, 1_500)}
+
+QUESTIONS:
+${JSON.stringify(input.fields)}
+
+Return JSON: { "answers": [ { "key": string, "answer": string[], "confidence": number (0-1), "basis": "which fact you used" } ] }`,
+    responseSchema: {
+      type: 'OBJECT',
+      properties: {
+        answers: {
+          type: 'ARRAY',
+          items: {
+            type: 'OBJECT',
+            properties: { key: { type: 'STRING' }, answer: { type: 'ARRAY', items: { type: 'STRING' } }, confidence: { type: 'NUMBER' }, basis: { type: 'STRING' } },
+            required: ['key', 'answer', 'confidence', 'basis'],
+          },
+        },
+      },
+      required: ['answers'],
+    },
+    zodSchema: formAnswerSchema,
   };
 }

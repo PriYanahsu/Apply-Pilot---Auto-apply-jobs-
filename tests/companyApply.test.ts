@@ -10,13 +10,13 @@ import { readCompanyForm } from '../src/company/readApplyForm';
 HTMLElement.prototype.getClientRects = () => [{}] as unknown as DOMRectList;
 
 describe('company site hosts', () => {
-  it('recognises Greenhouse, Lever, and Ashby, and leaves Workday alone', () => {
+  it('recognises Greenhouse, Lever, Ashby and Workday, and not the job boards', () => {
     expect(detectAts('https://boards.greenhouse.io/acme/jobs/1')).toBe('greenhouse');
     expect(detectAts('https://job-boards.greenhouse.io/acme/jobs/1')).toBe('greenhouse');
     expect(detectAts('https://jobs.lever.co/acme/abc')).toBe('lever');
     expect(detectAts('https://jobs.eu.lever.co/acme/abc')).toBe('lever');
     expect(detectAts('https://jobs.ashbyhq.com/acme/abc')).toBe('ashby');
-    expect(detectAts('https://acme.wd5.myworkdayjobs.com/job/1')).toBeNull();
+    expect(detectAts('https://acme.wd5.myworkdayjobs.com/job/1')).toBe('workday');
     expect(detectAts('https://www.naukri.com/job/1')).toBeNull();
   });
 

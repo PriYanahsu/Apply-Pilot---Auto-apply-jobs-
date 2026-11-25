@@ -23,6 +23,30 @@ export interface Facts {
   dateOfBirth?: string;  // as written on the resume / profile, e.g. "12 Mar 2001"
   gender?: string;
   notes?: string;
+  // Company-website forms ask for much more than Naukri's chatbot. All optional, same "never guessed" rule.
+  firstName?: string;
+  middleName?: string;
+  lastName?: string;
+  phoneCountryCode?: string;   // '+91'
+  addressLine1?: string;
+  addressLine2?: string;
+  city?: string;
+  state?: string;
+  postalCode?: string;
+  country?: string;
+  linkedinUrl?: string;
+  githubUrl?: string;
+  portfolioUrl?: string;
+  nationality?: string;
+  workAuthorizedCountries?: string[];
+  needsSponsorship?: boolean;
+  currentCompany?: string;
+  servingNotice?: boolean;
+  lastWorkingDay?: string;
+  languages?: string[];
+  disability?: string;         // only used when you choose to answer diversity questions
+  veteranStatus?: string;
+  ethnicity?: string;
 }
 
 export type FactSource = 'resume' | 'naukri' | 'linkedin' | 'you';
@@ -70,9 +94,22 @@ export interface Settings {
   naukriLimitHitDate?: string; // 'YYYY-MM-DD' when Naukri said "daily apply limit reached"
   resumeText?: string;
   resumeFileName?: string;
-  resumeFileData?: string; // the resume PDF as a data: URL, uploaded into Greenhouse / Lever / Ashby forms
+  resumeFileData?: string; // the resume PDF as a data: URL, uploaded into company-website forms
+  externalApply: ExternalApplySettings;
   // Your corrections to what the AI read from your resume. They survive every profile re-read.
   profileEdits: ProfileEdits;
+}
+
+/** Applying on company websites (Workday, Greenhouse, any career page...) after Naukri and LinkedIn finish. */
+export interface ExternalApplySettings {
+  enabled: boolean;        // false = company-site jobs stay under "Company site" for you
+  anySite: boolean;        // true = sites without a known adapter are filled by the generic AI filler
+  maxPerRun: number;       // company-site applications started per run
+  perHostDaily: number;    // at most this many applications per company website per day
+  autoConsent: boolean;    // tick "I agree to the privacy policy / data processing" boxes
+  eeo: 'decline' | 'answer'; // diversity questions: "prefer not to say", or your answers from the profile
+  coverLetter: string;     // template; {company} and {title} are replaced. Empty = AI writes a short one from the resume
+  aboutMe: string;         // your approved "tell us about yourself" text; the AI may shorten it, never change facts
 }
 
 /** Skills / target roles you added or removed in Setup. Applied on top of the AI-read profile (db/database.ts). */
@@ -95,6 +132,18 @@ export interface WorkEntry {
   start?: string;
   end?: string;
   skills: string[];  // skills the resume says were used in this job
+  location?: string;
+  description?: string; // one or two sentences from the resume bullets
+}
+
+/** One degree / school from the resume. Years are 'YYYY'. */
+export interface EducationEntry {
+  degree: string;
+  field?: string;
+  institution?: string;
+  start?: string;
+  end?: string;
+  grade?: string;   // as written: "8.2 CGPA", "76%"
 }
 
 export interface ProfileConflict {
@@ -115,6 +164,8 @@ export interface CandidateProfile {
   searchKeywords: string[];
   workHistory?: WorkEntry[];  // from the resume; gives per-skill years and context for scoring / answers
   domains?: string[];         // industries / domains worked in (e.g. fintech, e-commerce)
+  education?: EducationEntry[];
+  certifications?: string[];
   resumeText: string;
   naukriProfileText: string;
   conflicts: ProfileConflict[];
@@ -186,6 +237,9 @@ export interface Job {
   applyStartedRunId?: number; // set just before clicking Apply, so a resumed run knows it clicked
   lastDryRunId?: number;      // dry-run already "applied" this job in this run
   autoRetryDate?: string;     // 'YYYY-MM-DD' a needs_review job was automatically retried
+  companyHost?: string;       // host of the company application page (e.g. acme.wd5.myworkdayjobs.com)
+  atsName?: string;           // which adapter filled it ('workday', 'generic', ...)
+  confirmation?: { url: string; text: string; at: string }; // proof the company site accepted it
 }
 
 export interface SavedAnswer {

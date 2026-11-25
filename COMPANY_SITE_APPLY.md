@@ -1,8 +1,6 @@
 # Company-site apply
 
-Implemented as the `COMPANY_APPLYING` step. It does not run until Naukri and LinkedIn in-platform applies are finished for the run.
-
-Today, a job that applies on the company website is saved as status `external` and left alone. Naukri does that in `src/steps/8-applyToJob.ts`. LinkedIn does that in `src/steps/linkedin/li-5-enrichJobs.ts` and `src/steps/linkedin/li-8-applyToJob.ts`. The company URL is not stored. The extension may only run on `naukri.com`, `linkedin.com`, and Gemini (`wxt.config.ts`).
+Implemented as the `COMPANY_APPLYING` step (`src/steps/company/applyCompanySites.ts`). The plan it came from is [EXTERNAL_APPLY_PLAN.md](EXTERNAL_APPLY_PLAN.md).
 
 ## Hard rule
 
@@ -14,40 +12,44 @@ Company-site apply is the last step of a run. It starts only after every in-plat
 | LinkedIn only | `LI_APPLYING` returns the same way | company-site step |
 | Run both | Naukri run finishes, then the chained LinkedIn run finishes `LI_APPLYING` | company-site step, once, on the LinkedIn run |
 
-Do not open a company site while `APPLYING` or `LI_APPLYING` still has a queued job. Do not start company sites at the end of the Naukri half of Run both. That half only chains LinkedIn (`chainNext` in `src/entrypoints/background.ts`). Company sites wait until that second run's Easy Apply queue is done.
+`find` mode does not apply anywhere. `apply-now` / `apply-one` stays on the one in-platform job.
 
-`find` mode does not apply anywhere, including company sites. `apply-now` / `apply-one` stays on the one in-platform job. It does not continue into company sites.
+## Flow for one job
 
-## What to reuse
+1. Safety: score ≥ minimum, match reason stored, fresh, passes filters (`safetyProblem`).
+2. Duplicate: the same company + title applied in the last 60 days on any site → `already_applied` (`company/policy.ts`).
+3. Company URL: saved on the job (`companyUrl`), else re-read from the job page, else the company-site button is clicked and the opened URL kept.
+4. Site type (`company/hosts.ts → classifyHost`): a known system (`company/adapters.ts`), any other company website (`generic`), or not a form (`none`).
+5. Limits: per site per day (`externalApply.perHostDaily`), per run (`externalApply.maxPerRun`), platform daily cap. One sign-in wall stops that site for the rest of the run.
+6. Permission: known systems are fixed host permissions; other sites need the optional `https://*/*` permission granted from Setup.
+7. Page loop (`walkSite`): read the page (`company/readApplyForm.ts` + `company/classifyPage.ts`):
+   - `job_description` / `apply_choice` → click Apply / Apply manually (`CO_CLICK_APPLY`), follow same tab, new tab, or in-place form;
+   - `form` → `fillCompanyPage` then Next / Review / Submit;
+   - `success` → `applied` with a saved confirmation;
+   - `login` / `otp` / `captcha` / `assessment` → `needs_review` with an action for you;
+   - `closed` → `closed`; anything else → stays `external` with the reason.
+8. Test mode fills everything and stops at Submit (`dry_run`). Submit is never clicked twice.
 
-LinkedIn Easy Apply already walks a form page by page:
+## Filling one page (`steps/company/fillCompanyPage.ts`)
 
-1. `readEasyApplyForm()` reads the live dialog: label, type, options, required, error, and the footer button (`Next` / `Review` / `Submit`).
-2. `fillFormPage()` answers empty fields from saved answers, then rules, then Gemini, using the resume and profile. It does not invent facts.
-3. `walkThroughForm()` clicks that button, waits until the page changes, and repeats. Test mode fills and discards before Submit.
+1. Resume file first (many sites prefill from it), then read the page again.
+2. "Add another" until work-history / education blocks match the resume (max 3 / 2).
+3. Each empty question: your saved answer → profile rules (`company/fieldAnswers.ts`) → **one** Gemini call for the rest of the page (P4, `ai/prompts.ts`) → P3 per question for a required one P4 was unsure about → otherwise `needs_review`.
+4. Diversity questions never go to the AI (Setup choice: "prefer not to say" by default). Consent boxes only when allowed in Setup. Optional questions need AI confidence ≥ 0.7 or stay empty.
+5. An answer that is not one of a dropdown's real choices is chosen again from those choices; never a wrong pick.
 
-Company sites use that same loop. Do not dump the page HTML and regex inputs. Read the live form. Unknown question, login wall, captcha, or a site that is not a known apply system goes to `needs_review` or stays `external`. Same rule as Naukri screening (`needs_review`).
+## Content script
 
-## Order inside the new step
+`entrypoints/company.content.ts` is registered at runtime (not in the manifest). `orchestrator/companyClient.ts` injects it into every frame before each command and sends commands to the frame holding the form (iCIMS, Taleo and embedded Greenhouse use iframes). The reader looks inside open shadow roots (Workday, SuccessFactors).
 
-The step runs only after the rule above. Inside it:
+## Verified against real pages (Nov 2026)
 
-1. Load jobs already marked `external` that have a saved company URL and passed the same safety checks as an in-platform apply (score, reason, freshness, not already applied).
-2. Skip hosts that are not a known apply system. Leave those as Company site for a manual apply.
-3. Known hosts, in order: Greenhouse, Lever, Ashby. Workday stays manual until it has its own adapter.
-4. For each job: open the company URL, read the visible fields, fill from the profile, click the button under the form, repeat until submit or a stop.
-5. Count it applied only when that site shows its own success state. Otherwise `failed` or `needs_review`. Never mark `applied` just because the form was filled.
-
-Test mode fills and leaves without submitting, same as Easy Apply.
-
-## Data
-
-On the Naukri or LinkedIn job page, when apply type is external, save the outbound URL on the job before setting status `external`. The Naukri/LinkedIn job URL stays in `url`. The company URL is a separate field. If the click only redirects, store the final URL from the worker tab (`src/steps/8-applyToJob.ts` already sees that redirect and then drops it).
-
-Host permission has to include those apply-system domains before a content script can run there. Do not request every site on the internet in the first version.
+- Greenhouse job-boards form: name, email, phone with its country picker, resume, custom question, Submit.
+- Lever apply form: wrapped labels with ✱ required marks, links, multi-choice and yes/no custom questions, 3,000-option university list, how-did-you-hear.
+- Workday (NVIDIA): job page → Apply → "Apply manually" chooser → sign-in step without a password box (handed to you).
 
 ## Out of scope
 
-- Applying on a company site before the in-platform queues are done.
-- A generic HTML parser for arbitrary career pages.
-- Uploading the resume into Workday, or creating accounts, or solving captchas.
+- Solving captchas, entering verification codes, taking online tests.
+- Creating accounts or storing passwords (you sign in once per site yourself).
+- Uploading files other than your resume.

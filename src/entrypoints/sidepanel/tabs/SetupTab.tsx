@@ -1,6 +1,6 @@
 /**
  * FILE: tabs/SetupTab.tsx
- * WHAT: Setup tab = Gemini key, resume + merged profile, search settings, and the facts form.
+ * WHAT: Setup tab = Gemini key, resume + merged profile, search settings, the facts form, and company-site applications.
  *       Settings are edited as a local draft and written to the DB when you press Save.
  * CALLED BY: sidepanel/App.tsx
  */
@@ -16,6 +16,7 @@ import GeminiSection from './setup/GeminiSection';
 import ResumeProfileSection from './setup/ResumeProfileSection';
 import SearchSettingsSection from './setup/SearchSettingsSection';
 import FactsSection from './setup/FactsSection';
+import ExternalApplySection from './setup/ExternalApplySection';
 
 export type ChangeSettings = (changes: Partial<Settings>) => void;
 
@@ -102,6 +103,7 @@ export default function SetupTab() {
       <ResumeProfileSection onProfileBuilt={reloadFromDb} />
       <SearchSettingsSection draft={draft} change={change} />
       <FactsSection draft={draft} change={change} />
+      <ExternalApplySection draft={draft} change={change} />
       <div className="sticky bottom-0 -mx-3 border-t border-slate-200 bg-white/95 px-3 py-2.5 backdrop-blur">
         {unsaved && <p className="mb-1.5 flex items-center justify-center gap-1.5 text-[11px] font-medium text-amber-700"><span className="h-1.5 w-1.5 rounded-full bg-amber-500" />You have unsaved changes</p>}
         <Button kind="primary" icon="check" onClick={save} className="w-full">{unsaved ? 'Save changes' : 'Save settings'}</Button>

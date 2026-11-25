@@ -132,10 +132,15 @@ export type LinkedInCommand =
   | { type: 'LI_CLICK_EXTERNAL' };
 
 export type CompanyCommand =
+  | { type: 'PING' }
   | { type: 'CO_READ_FORM' }
-  | { type: 'CO_FILL_FIELD'; key: string; kind: EasyApplyField['kind']; answer: string[] }
+  | { type: 'CO_WAIT_READY'; timeoutMs: number }
+  | { type: 'CO_FILL_FIELD'; key: string; kind: CompanyField['kind']; answer: string[] }
+  | { type: 'CO_READ_OPTIONS'; key: string }
   | { type: 'CO_UPLOAD_RESUME'; key: string; fileName: string; dataUrl: string }
   | { type: 'CO_CLICK_PRIMARY'; allowSubmit: boolean }
+  | { type: 'CO_CLICK_APPLY' }
+  | { type: 'CO_CLICK_ADD'; key: string }
   | { type: 'CO_WAIT_FORM_CHANGE'; previousSignature: string; timeoutMs: number };
 
 export type AnyContentCommand = ContentCommand | LinkedInCommand | CompanyCommand;
@@ -174,17 +179,49 @@ export const easyApplyFormSchema = z.object({
 });
 export type EasyApplyForm = z.infer<typeof easyApplyFormSchema>;
 
+/** A question on a company-website form. More kinds than Easy Apply, plus where it sits and the HTML hints. */
+export const companyFieldSchema = z.object({
+  key: z.string(),
+  label: z.string(),
+  kind: z.enum([
+    'text', 'number', 'textarea', 'select', 'radio', 'checkbox', 'typeahead', 'resume',
+    'email', 'tel', 'url', 'date', 'month', 'custom_select', 'consent', 'richtext',
+  ]),
+  options: z.array(z.string()),
+  value: z.array(z.string()),
+  required: z.boolean(),
+  error: z.string(),
+  section: z.string(),          // nearest heading: "Work Experience 2", "Voluntary Disclosures"
+  hints: z.string(),            // autocomplete / name / id / data-automation-id / placeholder, lowercase
+  placeholder: z.string(),
+  maxLength: z.number().optional(),
+});
+export type CompanyField = z.infer<typeof companyFieldSchema>;
+
+export const companyPageKindSchema = z.enum([
+  'form', 'job_description', 'apply_choice', 'login', 'otp', 'captcha', 'success', 'closed', 'assessment', 'unknown',
+]);
+export type CompanyPageKind = z.infer<typeof companyPageKindSchema>;
+
 export const companyFormSchema = z.object({
+  page: companyPageKindSchema,
   open: z.boolean(),
   done: z.boolean(),
-  blocked: z.enum(['', 'captcha', 'login']),
+  blocked: z.enum(['', 'captcha', 'login', 'otp', 'assessment']),
   progress: z.string(),
-  fields: z.array(easyApplyFieldSchema),
+  fields: z.array(companyFieldSchema),
   primaryButton: z.enum(['submit', 'review', 'next']).nullable(),
+  addButtons: z.array(z.object({ key: z.string(), kind: z.enum(['experience', 'education']), blocks: z.number() })),
   errors: z.array(z.string()),
+  successText: z.string(),      // the heading that proved success (saved on the job)
+  pageText: z.string(),         // job description text on a job page (to keep a better description)
   signature: z.string(),
 });
 export type CompanyForm = z.infer<typeof companyFormSchema>;
+
+export const companyFillSchema = z.object({ filled: z.boolean(), options: z.array(z.string()) });
+export const optionsSchema = z.object({ options: z.array(z.string()) });
+export const applyClickSchema = z.object({ clicked: z.boolean(), href: z.string(), opensNewTab: z.boolean(), text: z.string() });
 
 export const primaryClickSchema = z.object({ action: z.enum(['submit', 'review', 'next', 'none']), clicked: z.boolean() });
 export const clickedSchema = z.object({ clicked: z.boolean() });
@@ -205,7 +242,8 @@ export type PanelCommand =
   | { type: 'REFRESH_PROFILE'; platform?: Platform }
   | { type: 'TEST_GEMINI'; apiKey: string; models: string[] }
   | { type: 'UPDATE_DAILY_ALARM' }
-  | { type: 'START_FRESH'; platform: Platform };
+  | { type: 'START_FRESH'; platform: Platform }
+  | { type: 'ASSIST_FILL_TAB'; tabId: number; jobId?: string };
 
 // ---------- Other extensions (Sarthi voice assistant) -> background ----------
 // A small, safe subset of PanelCommand. Only allowlisted extension IDs are accepted (config.ts).

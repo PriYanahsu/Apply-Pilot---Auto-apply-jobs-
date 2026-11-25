@@ -5,6 +5,7 @@
  * CALLED BY: sidepanel tabs DataTab.tsx and DebugTab.tsx
  */
 import { z } from 'zod';
+import { companyHostReport } from '../company/policy';
 import { DEBUG_REPORT_LOG_LINES } from '../config';
 import { db, getSettings, jobPlatform } from './database';
 import { inScope, logScope, runPlatforms } from './platformScope';
@@ -84,7 +85,7 @@ function csvCell(value: unknown): string {
 }
 
 export function jobsToCsv(jobs: Job[]): string {
-  const columns: (keyof Job)[] = ['jobId', 'status', 'finalScore', 'ruleScore', 'aiScore', 'title', 'company', 'location', 'experienceText', 'postedText', 'postedAt', 'appliedAt', 'matchReason', 'missingSkills', 'filterReason', 'error', 'url'];
+  const columns: (keyof Job)[] = ['jobId', 'status', 'finalScore', 'ruleScore', 'aiScore', 'title', 'company', 'location', 'experienceText', 'postedText', 'postedAt', 'appliedAt', 'matchReason', 'missingSkills', 'filterReason', 'error', 'url', 'companyUrl', 'companyHost', 'atsName'];
   const rows = jobs.map((job) => columns.map((column) => csvCell(job[column])).join(','));
   return [columns.join(','), ...rows].join('\n');
 }
@@ -95,6 +96,7 @@ export async function buildDebugReport(platform: Platform): Promise<string> {
   const lastRun = (await db.runs.orderBy('id').reverse().toArray()).find((run) => (run.platform ?? 'naukri') === platform);
   const logs = (await db.logs.orderBy('id').reverse().limit(DEBUG_REPORT_LOG_LINES * 3).toArray()).filter((row) => inScope(logScope(row, runs), platform)).slice(0, DEBUG_REPORT_LOG_LINES);
   const failures = (await db.jobs.where('status').anyOf('failed', 'needs_review').toArray()).filter((job) => jobPlatform(job) === platform).slice(-20);
+  const companySites = companyHostReport(await db.jobs.toArray());
   const { geminiApiKey: _hidden, resumeText: _resume, resumeFileData: _resumeFile, ...safeSettings } = settings;
   const logLines = logs.reverse().map((row) => `[${row.ts.slice(11, 19)}] [${row.step}] ${row.level === 'info' ? '' : row.level.toUpperCase() + ' '}${row.message}${row.jobId ? ` (jobId=${row.jobId})` : ''}`);
   return [
@@ -105,5 +107,6 @@ export async function buildDebugReport(platform: Platform): Promise<string> {
     `## Last ${logLines.length} log lines`, '```', ...logLines, '```',
     '## Recent failures / needs review', '```json',
     JSON.stringify(failures.map((job) => ({ jobId: job.jobId, title: job.title, status: job.status, error: job.error, pendingQuestion: job.pendingQuestion })), null, 2), '```',
+    '## Company sites by website (all platforms)', '```json', JSON.stringify(companySites, null, 2), '```',
   ].join('\n');
 }

@@ -45,7 +45,7 @@ export function shortenAnswer(answer: string, maxChars: number = MAX_TEXT_ANSWER
 }
 
 /** Every option answer must be one of the shown options; returns the exact option texts or null. */
-function validateAgainstOptions(answers: string[], options: string[]): string[] | null {
+export function validateAgainstOptions(answers: string[], options: string[]): string[] | null {
   const matched = answers.map((answer) => bestOptionMatch(answer, options));
   return matched.every((answer): answer is string => answer !== null && answer !== '') ? matched : null;
 }

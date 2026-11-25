@@ -117,7 +117,7 @@ Each job gets a score from 0 to 100:
 - **Keep Chrome open** while it runs. It works in a tab of its own, so don't close that tab.
 - **Review tab:** if a recruiter asks a question ApplyPilot can't answer, the job goes here. Type the answer once, and ApplyPilot remembers it for next time.
 - **Captcha:** if Naukri shows a captcha, the run pauses. Solve it in the Naukri tab and click **Resume**.
-- **Company-website jobs** on Greenhouse, Lever, and Ashby are applied after Naukri and LinkedIn finish. Other company sites are saved for you to apply to yourself.
+- **Company-website jobs** are applied last, after every Naukri and LinkedIn application. See [Company websites](#company-websites) below.
 - **"Gemini quota reached":** the free daily limit is used up. Try again tomorrow, or click **Resume** later.
 - **LinkedIn:** pick **LinkedIn** in the header dropdown and log in to linkedin.com. Keep the numbers low, because LinkedIn may restrict accounts that look automated.
 
@@ -172,6 +172,28 @@ Pick **LinkedIn** in the header dropdown; the whole side panel switches to Linke
 
 LinkedIn's class names are scrambled, so the code only uses stable hooks (`aria-label`, `componentkey`, `data-testid`, `data-sdui-screen`, button text). These are all in [src/linkedin/selectors.ts](src/linkedin/selectors.ts). The LinkedIn code is in `src/linkedin/` (page reading) and `src/steps/linkedin/` (the steps).
 
+## Company websites
+
+Many jobs say "Apply on company website". ApplyPilot applies to those **last**, after every Naukri and LinkedIn Easy Apply job in the run is done.
+
+1. It opens the company's application page in its worker tab.
+2. On a job page it clicks **Apply** (never "Apply with LinkedIn / Indeed"). On a chooser it picks **Apply manually**.
+3. On each form page it uploads your resume, clicks **Add another** until your work history and education fit, then answers every question:
+   your saved answers → your profile (name, phone, address, links, work authorization, each job and degree...) → **one** Gemini call for the rest of the page → a second, full check for a required question it was unsure about.
+4. It clicks Next until Submit. **Test mode** stops before Submit. A job counts as applied only when the site shows its own success page.
+
+| Site | What happens |
+|---|---|
+| Known systems: Workday, Greenhouse, Lever, Ashby, SmartRecruiters, Workable, Zoho Recruit, Darwinbox, Keka, iCIMS, SuccessFactors, Oracle, Taleo and more ([list](src/company/adapters.ts)) | Filled automatically |
+| Any other company career site | Filled by the AI form filler after you press **Allow company websites** once in Setup |
+| Sign-in / create account (Workday, iCIMS, Oracle…) | Goes to **Review**: sign in once on that site, press "I signed in - try again". Later jobs there run by themselves |
+| Verification code, captcha, online test, a required file it doesn't have | Goes to **Review** with the reason. Never bypassed |
+
+- **Setup → Your details** shows a "Ready for company-website forms" meter: fill what it lists as missing (PIN code, LinkedIn URL, work authorization…).
+- **Setup → Company-site applications**: on/off, any website, limits per run and per site per day, diversity questions ("prefer not to say" by default), consent boxes, your "about me" and cover-letter texts.
+- **Fill this page**: open any application form yourself and press it (Setup, or the job card). ApplyPilot fills what it can and stops; you click Submit.
+- **Debug → Company sites by website** lists every company-site job by site, so you can see none was skipped and which sites matter most.
+
 ## How it works
 
 ```
@@ -191,7 +213,7 @@ Safety rules that are always enforced:
 - **No guessing:** screening answers come only from saved answers, your facts, or Gemini with confidence ≥ 0.7. Otherwise the job goes to the **Review** tab.
 - **Pace (deliberately slow):** one tab, one job at a time, 3–6 s after each page load, 5–10 s between job pages, 25–50 s between applications, a 2–4 min break every 5 applies, and a daily cap (hard max 50). Change these in `src/config.ts`.
 - **Captchas:** the run pauses and notifies you. Solve the captcha in the Naukri tab and press **Resume**.
-- **Company-site jobs:** saved as `external` for you to apply by hand.
+- **Company-site jobs:** applied only after the in-platform queues are empty, only with a stored score and reason, and counted as applied only when the company site shows its own success page. The same job already applied on another site is skipped.
 
 ## When something breaks
 
@@ -203,6 +225,8 @@ Safety rules that are always enforced:
 | Apply button not clicked | `naukri/selectors.ts`, `naukri/clickApply.ts` |
 | Screening questions stuck or wrong | `naukri/chatbot.ts`, `matching/answerRules.ts`, `ai/prompts.ts` (P3), Answers tab |
 | Run stopped halfway | `orchestrator/runState.ts`, Debug → Logs |
+| Company-site form filled wrongly / not read | `company/readApplyForm.ts` (reading), `company/fieldAnswers.ts` (profile answers), `ai/prompts.ts` (P4), Debug → Snapshots |
+| A company site not recognised / wrong Apply button | `company/adapters.ts`, `company/classifyPage.ts`, Debug → **Company sites by website** |
 | Gemini errors / quota | `ai/gemini.ts`, `ai/modelCooldowns.ts`, `config.ts` (DEFAULT_GEMINI_MODELS), Debug → Logs (step `gemini`) |
 | "Content script not responding" | Reload the extension in `chrome://extensions`, close the old Naukri worker tab |
 
@@ -253,6 +277,7 @@ src/
   steps/             the pipeline, one numbered file per step
   orchestrator/      runPipeline (the loop), runState (resume/pause/stop), workerTab, jobFailures
   naukri/            the ONLY code that touches Naukri's DOM (selectors.ts first!)
+  company/           company-website forms: adapters (known systems), page reader + classifier, actions, profile answers
   matching/          pure functions: dates, experience, filters, scores, rule answers
   ai/                gemini.ts (askGemini + model fallback), modelCooldowns.ts, prompts.ts (P1, P2, P3)
   db/                Dexie schema, types, export/import
@@ -262,4 +287,4 @@ tests/               Vitest unit tests + HTML fixtures
 
 ## Privacy
 
-Everything stays in your browser (IndexedDB). The only network calls go to `naukri.com`, as you, and to `generativelanguage.googleapis.com` for Gemini. There are no analytics. The extension never stores your Naukri password and never edits your Naukri profile.
+Everything stays in your browser (IndexedDB). The only network calls go to `naukri.com` and `linkedin.com`, as you, to `generativelanguage.googleapis.com` for Gemini, and to the company application sites of jobs you matched (only during the company-site step or when you press **Fill this page**). There are no analytics. The extension never stores your Naukri password and never edits your Naukri profile.

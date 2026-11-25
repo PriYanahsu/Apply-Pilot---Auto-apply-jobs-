@@ -14,6 +14,7 @@ import type { Platform, Run, StepName } from '../db/types';
 import { isExecuting, onRunFinished, runPipeline } from '../orchestrator/runPipeline';
 import { createRun, getActiveRun, updateRun } from '../orchestrator/runState';
 import { clearUnfinishedWork } from '../db/exportImport';
+import { assistFillTab } from '../steps/company/assistFill';
 import { errorMessage, makeError } from '../shared/errors';
 import { log } from '../shared/log';
 import type { CommandResult, ExternalCommand, ExternalRunStatus, PanelCommand, RunMode } from '../shared/messages';
@@ -70,6 +71,7 @@ async function runPanelCommand(command: PanelCommand): Promise<unknown> {
     case 'TEST_GEMINI': return testGeminiModels(command.apiKey, command.models);
     case 'UPDATE_DAILY_ALARM': return updateDailyAlarm();
     case 'START_FRESH': return startFresh(command.platform);
+    case 'ASSIST_FILL_TAB': return assistFillTab(command.tabId, command.jobId);
   }
 }
 
