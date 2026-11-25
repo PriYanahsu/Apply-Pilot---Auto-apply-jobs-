@@ -461,3 +461,19 @@ describe('actions on the page', () => {
     expect(submitted).toBe(1);
   });
 });
+
+describe('AI writer for About me / cover letter (P5)', () => {
+  it('asks for a reusable cover-letter template with {company} and {title}, from the resume only', async () => {
+    const { profileTextPrompt } = await import('../src/ai/prompts');
+    const prompt = profileTextPrompt('coverLetter', FACTS, { ...PROFILE, resumeText: 'Built checkout in React at Flipkart.' }, 'React developer.');
+    expect(prompt.promptName).toBe('P5-cover-letter');
+    expect(prompt.user).toContain('{company}');
+    expect(prompt.user).toContain('{title}');
+    expect(prompt.user).toContain('Built checkout in React at Flipkart.');
+    expect(prompt.user).toContain('THEIR OWN "ABOUT ME": React developer.');
+    expect(prompt.system).toMatch(/never invent/);
+    expect(prompt.zodSchema.parse({ text: '  Dear Hiring Team at {company},  ' })).toBe('Dear Hiring Team at {company},');
+    expect(() => prompt.zodSchema.parse({ text: '' })).toThrow();
+    expect(profileTextPrompt('aboutMe', FACTS, PROFILE, '').promptName).toBe('P5-about-me');
+  });
+});

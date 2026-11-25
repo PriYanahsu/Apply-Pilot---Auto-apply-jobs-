@@ -243,7 +243,8 @@ export type PanelCommand =
   | { type: 'TEST_GEMINI'; apiKey: string; models: string[] }
   | { type: 'UPDATE_DAILY_ALARM' }
   | { type: 'START_FRESH'; platform: Platform }
-  | { type: 'ASSIST_FILL_TAB'; tabId: number; jobId?: string };
+  | { type: 'ASSIST_FILL_TAB'; tabId: number; jobId?: string }
+  | { type: 'WRITE_PROFILE_TEXT'; kind: 'aboutMe' | 'coverLetter'; aboutMe: string };
 
 // ---------- Other extensions (Sarthi voice assistant) -> background ----------
 // A small, safe subset of PanelCommand. Only allowlisted extension IDs are accepted (config.ts).

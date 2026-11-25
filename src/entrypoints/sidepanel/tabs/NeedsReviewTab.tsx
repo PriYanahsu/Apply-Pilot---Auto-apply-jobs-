@@ -13,6 +13,7 @@ import { normalizeQuestion } from '../../../matching/answerRules';
 import { Icon } from '../icons';
 import { isClosingMessage } from '../../../naukri/selectors';
 import { Button, Card, EmptyState } from '../ui';
+import { usePlatform } from '../usePlatform';
 
 // Company-site stops that need you to do something on the site, not type an answer here.
 const SITE_ACTIONS: Record<string, string> = {
@@ -20,8 +21,9 @@ const SITE_ACTIONS: Record<string, string> = {
 };
 
 export default function NeedsReviewTab() {
-  const platform = useLiveQuery(async () => (await getSettings()).platform) ?? 'naukri';
-  const jobs = useLiveQuery(async () => (await db.jobs.where('status').equals('needs_review').toArray()).filter((job) => jobPlatform(job) === platform), [platform]) ?? [];
+  const platform = usePlatform();
+  const jobs = useLiveQuery(async () => (await db.jobs.where('status').equals('needs_review').toArray()).filter((job) => jobPlatform(job) === platform), [platform]);
+  if (!jobs) return null; // still loading: show nothing rather than "Nothing needs your answer" for a moment
   if (jobs.length === 0) {
     return <EmptyState icon="checkCircle" title="Nothing needs your answer" text="When a job asks something the extension can't answer from your resume or profile, or a company site needs you to sign in, it shows up here." />;
   }

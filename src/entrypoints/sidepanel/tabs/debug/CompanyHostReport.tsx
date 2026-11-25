@@ -11,10 +11,10 @@ import { db } from '../../../../db/database';
 import { Section } from '../../ui';
 
 export default function CompanyHostReport() {
-  const rows = useLiveQuery(async () => companyHostReport(await db.jobs.toArray())) ?? [];
+  const rows = useLiveQuery(async () => companyHostReport(await db.jobs.toArray()));
   return (
     <Section title="Company sites by website" description="Every job that applies on a company website, grouped by site. Busiest first.">
-      {rows.length === 0 ? <p className="text-xs text-slate-500">No company-site jobs yet.</p> : (
+      {!rows ? null : rows.length === 0 ? <p className="text-xs text-slate-500">No company-site jobs yet.</p> : (
         <div className="overflow-x-auto">
           <table className="w-full text-[11px]">
             <thead className="text-left text-slate-500">

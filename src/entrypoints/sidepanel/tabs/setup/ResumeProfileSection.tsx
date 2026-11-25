@@ -20,6 +20,7 @@ import { readResumePdf } from '../../readResumePdf';
 import { Button, Message, Section, splitList } from '../../ui';
 import ListInput from './ListInput';
 import ProfileProgress, { isRunActive, useProfileRun } from './ProfileProgress';
+import { usePlatform } from '../../usePlatform';
 
 const SOURCE_COLORS: Record<Skill['source'], string> = {
   resume: 'bg-sky-100 text-sky-800', naukri: 'bg-orange-100 text-orange-800', linkedin: 'bg-indigo-100 text-indigo-800', both: 'bg-green-100 text-green-800', you: 'bg-purple-100 text-purple-800',
@@ -38,7 +39,7 @@ function readAsDataUrl(file: File): Promise<string> {
 export default function ResumeProfileSection(props: { onProfileBuilt: () => void }) {
   const settings = useLiveQuery(() => getSettings());
   const profile = useLiveQuery(() => db.profile.get('main'));
-  const platform = settings?.platform ?? 'naukri';
+  const platform = usePlatform();
   const site = PLATFORM_NAMES[platform];
   const profileRun = useProfileRun(platform);
   const reading = isRunActive(profileRun);

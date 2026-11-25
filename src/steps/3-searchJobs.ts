@@ -1,7 +1,9 @@
 /**
  * FILE: steps/3-searchJobs.ts
  * WHAT: Finds NEW, FRESH jobs (freshness gate #1) until it has "Jobs to find per run" of them (max 200):
- *   - for each keyword x location it keeps opening the next results page until Naukri has no more results;
+ *   - BALANCED: the goal is split evenly over your job titles (150 over 3 titles = 50 each). Each title is searched
+ *     (every city, page after page) until it has its share or Naukri has no more; then any room left goes to the
+ *     titles that still have results (a title that ran dry early never wastes the others' share);
  *   - if your keywords run out, it also searches the job titles suggested from your resume;
  *   - every search used up today is remembered (db.searchLog): later runs today skip it, tomorrow starts fresh;
  *   - a search with no results, or one that fails to load, is skipped - it never stops the run.
@@ -11,8 +13,8 @@
  * IF IT BREAKS: 0 jobs found -> Debug > Snapshots (searchCard) and naukri/selectors.ts SEARCH_URL.
  */
 import { DELAY_BETWEEN_PAGES_MS, MAX_NEW_JOBS_PER_RUN_LIMIT, MAX_PAGES_PER_SEARCH } from '../config';
-import { db, getProfile, getSettings, todayDateString } from '../db/database';
-import type { CandidateProfile, Job, Settings } from '../db/types';
+import { db, getProfile, getSettings, jobPlatform, todayDateString } from '../db/database';
+import type { CandidateProfile, Job, Platform, Settings } from '../db/types';
 import { parseExperienceRange } from '../matching/experienceRange';
 import { isJobTooOld, parsePostedText } from '../matching/postedDate';
 import { buildSearchUrl } from '../naukri/searchUrl';
@@ -74,45 +76,92 @@ export async function todaysSearchProgress(settings: Settings): Promise<{ done: 
   return { done: combos.filter((combo) => doneKeys.has(exhaustedKey(today, combo))).length, total: combos.length };
 }
 
+/** "Jobs to find" split evenly over your job titles: 150 over 3 titles = 50 each (rounded up). */
+export function keywordQuota(limit: number, keywordCount: number): number {
+  return Math.ceil(limit / Math.max(1, keywordCount));
+}
+
+/**
+ * The two passes of a balanced search: first each of YOUR titles up to its share, then (top-up) every search,
+ * your titles first and resume-suggested ones after, with whatever room is left in the run.
+ */
+export function searchPasses(combos: SearchCombo[], limit: number, keywordCount: number): { combos: SearchCombo[]; quota: number | null }[] {
+  return [
+    { combos: combos.filter((combo) => !combo.suggested), quota: keywordQuota(limit, keywordCount) },
+    { combos, quota: null },
+  ];
+}
+
+export interface SearchRoom {
+  run: number;     // jobs still wanted in this run
+  keyword: number; // jobs this title may still add (its share in the balanced pass; the run's room in the top-up)
+}
+
+/** How many more jobs a search may add. Counted from the database, so it survives a service-worker restart. */
+export async function searchRoom(runId: number, platform: Platform, limit: number, keyword: string, quota: number | null): Promise<SearchRoom> {
+  const run = await loadRun(runId);
+  const runRoom = limit - run.counters.found;
+  if (quota === null) return { run: runRoom, keyword: runRoom };
+  const mine = await db.jobs.where('keyword').equals(keyword)
+    .filter((job) => job.fetchedAt >= run.startedAt && job.status !== 'stale' && jobPlatform(job) === platform).count();
+  return { run: runRoom, keyword: Math.min(runRoom, quota - mine) };
+}
+
 export async function searchJobs(runId: number): Promise<void> {
   const settings = await getSettings();
   if (settings.keywords.length === 0) throw makeError('SETUP_MISSING', 'Add at least one search keyword in the Setup tab.');
   const limit = Math.min(Math.max(1, settings.maxNewJobsPerRun), MAX_NEW_JOBS_PER_RUN_LIMIT);
   const combos = buildSearchCombos(settings, await getProfile());
+  const passes = searchPasses(combos, limit, settings.keywords.length);
   let announcedSuggestions = false;
+  if (settings.keywords.length > 1) {
+    await log('3-search', `Finding ${limit} jobs: up to ${passes[0]!.quota} for each of your ${settings.keywords.length} job titles, then any room left goes to titles that still have results`);
+  }
 
-  for (const combo of combos) {
-    if (await db.searchLog.get(exhaustedKey(todayDateString(), combo))) continue; // used up earlier today
-    if (combo.suggested && !announcedSuggestions) {
-      announcedSuggestions = true;
-      await log('3-search', 'Your keywords have no more new jobs today - also searching job titles suggested from your resume');
+  for (const [passIndex, pass] of passes.entries()) {
+    if (passIndex === 1 && settings.keywords.length > 1 && (await loadRun(runId)).counters.found < limit) {
+      await log('3-search', 'Every job title has had its share - using the room left on titles that still have results');
     }
-    const reachedLimit = await searchAllPages(runId, combo, settings, limit);
-    if (reachedLimit) {
-      await log('3-search', `Found ${limit} new jobs - search done. The next run today continues where this one stopped.`);
-      return;
+    for (const combo of pass.combos) {
+      if (await db.searchLog.get(exhaustedKey(todayDateString(), combo))) continue; // used up earlier today
+      if (combo.suggested && !announcedSuggestions) {
+        announcedSuggestions = true;
+        await log('3-search', 'Your keywords have no more new jobs today - also searching job titles suggested from your resume');
+      }
+      const result = await searchAllPages(runId, combo, settings, () => searchRoom(runId, 'naukri', limit, combo.keyword, pass.quota));
+      if (result === 'run_full') {
+        await log('3-search', `Found ${limit} new jobs - search done. The next run today continues where this one stopped.`);
+        return;
+      }
     }
   }
   const found = (await loadRun(runId)).counters.found;
   await log('3-search', `Searched everything available today: ${found} new jobs (goal ${limit}). Naukri has no more fresh results for these keywords - add keywords / cities, or allow older jobs, to find more.`);
 }
 
-/** Opens page 1, 2, 3... of one search until the goal is reached or Naukri has no more results. Returns true at the goal. */
-async function searchAllPages(runId: number, combo: SearchCombo, settings: Settings, limit: number): Promise<boolean> {
+export type SearchOutcome = 'run_full' | 'keyword_full' | 'exhausted';
+
+/**
+ * Opens page 1, 2, 3... of one search until the run's goal or this title's share is reached, or Naukri has no
+ * more results. Only "no more results" marks the search used up for today; a title that reached its share
+ * continues from the next page in the top-up pass.
+ */
+async function searchAllPages(runId: number, combo: SearchCombo, settings: Settings, room: () => Promise<SearchRoom>): Promise<SearchOutcome> {
   for (let page = 1; page <= MAX_PAGES_PER_SEARCH; page += 1) {
     await checkpoint(runId);
     const task = { keyword: combo.keyword, location: combo.location, page };
     if (await db.searchLog.get(searchLogKey(todayDateString(), task))) continue; // this page was read earlier today
-    const roomLeft = limit - (await loadRun(runId)).counters.found;
-    if (roomLeft <= 0) return true;
+    const left = await room();
+    if (left.run <= 0) return 'run_full';
+    if (left.keyword <= 0) return 'keyword_full';
 
-    const result = await searchOnePageSafely(runId, task, settings, roomLeft);
-    if (result === 'goal_reached') return true;
+    const result = await searchOnePageSafely(runId, task, settings, left.keyword);
+    if (result === 'goal_reached') return (await room()).run <= 0 ? 'run_full' : 'keyword_full';
     if (result === 'no_more_results') break;
     await waitWithCheckpoints(runId, randomBetween(DELAY_BETWEEN_PAGES_MS.min, DELAY_BETWEEN_PAGES_MS.max), WAIT_REASONS.betweenSearchPages);
   }
   await markSearched({ keyword: combo.keyword, location: combo.location, page: 0 }, 0, 'no more results today');
-  return false;
+  return 'exhausted';
 }
 
 type PageResult = 'goal_reached' | 'no_more_results' | 'continue';

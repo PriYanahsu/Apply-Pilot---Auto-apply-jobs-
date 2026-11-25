@@ -1,15 +1,17 @@
 /**
  * FILE: tabs/setup/FactsSection.tsx
- * WHAT: Shows the details used for screening questions - read AUTOMATICALLY from your resume first,
- *       then your Naukri profile for the gaps. Nothing to fill in. If a value is wrong or missing you can
- *       correct it under "Correct a detail" (only corrections are stored in settings.factOverrides).
+ * WHAT: The details used for screening questions and company-website forms - read AUTOMATICALLY from your
+ *       resume first, then your Naukri profile for the gaps - as editable boxes: type over any value, or fill a
+ *       missing one. Only what you type is stored (settings.factOverrides); ✕ returns to the automatic value.
  * CALLED BY: tabs/SetupTab.tsx
  */
 import { useLiveQuery } from 'dexie-react-hooks';
+import { useState } from 'react';
 import { db, getEffectiveFacts, getFactSources, getSettings } from '../../../../db/database';
 import type { CandidateProfile, Facts, Settings } from '../../../../db/types';
 import { Section, Toggle } from '../../ui';
 import type { ChangeSettings } from '../SetupTab';
+import { usePlatform } from '../../usePlatform';
 
 type FactKey = keyof Facts;
 
@@ -90,16 +92,51 @@ function FormReadiness({ facts, profile }: { facts: Facts; profile?: CandidatePr
   );
 }
 
-function show(value: Facts[FactKey]): string {
-  if (value === undefined || value === '') return '—';
-  if (typeof value === 'boolean') return value ? 'Yes' : 'No';
-  if (Array.isArray(value)) return value.join(', ') || '—';
+function asText(value: Facts[FactKey]): string {
+  if (value === undefined) return '';
+  if (typeof value === 'boolean') return value ? 'yes' : 'no';
+  if (Array.isArray(value)) return value.join(', ');
   return String(value);
+}
+
+/**
+ * One editable detail. Shows the value in use (yours, or the one read automatically) and lets you type over it.
+ * List boxes keep your raw text while you type (so "India, " keeps its comma) and are split when stored.
+ */
+function FactInput({ row, value, source, edited, onChange }: { row: Row; value: Facts[FactKey]; source: string; edited: boolean; onChange: (raw: string) => void }) {
+  const shown = asText(value);
+  const [typing, setTyping] = useState<string | null>(null);
+  const input = row.kind === 'yesno' ? (
+    <select value={shown} onChange={(event) => onChange(event.target.value)}>
+      <option value="">(not set)</option>
+      <option value="yes">Yes</option>
+      <option value="no">No</option>
+    </select>
+  ) : (
+    <input
+      type={row.kind === 'number' ? 'number' : 'text'}
+      value={typing ?? shown}
+      placeholder={row.kind === 'list' ? 'comma separated' : 'not known yet'}
+      onFocus={() => row.kind === 'list' && setTyping(shown)}
+      onBlur={() => setTyping(null)}
+      onChange={(event) => { if (row.kind === 'list') setTyping(event.target.value); onChange(event.target.value); }}
+    />
+  );
+  return (
+    <label className="mb-1 grid grid-cols-[38%_1fr_auto] items-center gap-1.5">
+      <span className="text-slate-600">{row.label}</span>
+      {input}
+      <span className="flex w-12 items-center justify-end gap-1 text-[10px] text-slate-400">
+        {source}
+        {edited && <button type="button" title="Use the automatic value again" className="text-slate-400 hover:text-red-600" onClick={(event) => { event.preventDefault(); onChange(''); }}>✕</button>}
+      </span>
+    </label>
+  );
 }
 
 export default function FactsSection({ draft, change }: { draft: Settings; change: ChangeSettings }) {
   const profile = useLiveQuery(() => db.profile.get('main'));
-  const platform = useLiveQuery(async () => (await getSettings()).platform) ?? 'naukri';
+  const platform = usePlatform();
   const effective = getEffectiveFacts(draft, profile, platform);
   const sources = getFactSources(profile, platform);
   const overrides = draft.factOverrides;
@@ -134,46 +171,19 @@ export default function FactsSection({ draft, change }: { draft: Settings; chang
         />
       </div>
       <FormReadiness facts={effective} profile={profile} />
-      <table className="w-full text-xs">
-        {GROUPS.map((group) => (
-          <tbody key={group}>
-            <tr><td colSpan={3} className="pt-2 pb-1 text-[10px] font-semibold tracking-wide text-slate-400 uppercase">{group}</td></tr>
-            {ROWS.filter((row) => row.group === group).map((row) => (
-              <tr key={row.key} className="border-b border-slate-100">
-                <td className="py-1 pr-2 text-slate-500">{row.label}</td>
-                <td className="py-1 font-medium break-all">{show(effective[row.key])}</td>
-                <td className="py-1 text-right text-[10px] text-slate-400">{sourceOf(row.key)}</td>
-              </tr>
-            ))}
-          </tbody>
-        ))}
-      </table>
+      <p className="mb-1 text-[11px] text-slate-500">Every box is yours to edit. Values read from your resume / profile are filled in; type over any of them. ✕ goes back to the automatic value. Press <b>Save settings</b> at the bottom.</p>
+      {GROUPS.map((group) => (
+        <details key={group} open={group !== DIVERSITY} className="mb-1 text-xs">
+          <summary className="cursor-pointer py-1 text-[10px] font-semibold tracking-wide text-slate-500 uppercase">{group}</summary>
+          {ROWS.filter((row) => row.group === group).map((row) => (
+            <FactInput key={row.key} row={row} value={effective[row.key]} source={sourceOf(row.key)} edited={overrides[row.key] !== undefined}
+              onChange={(raw) => setOverride(row.key, raw, row.kind)} />
+          ))}
+        </details>
+      ))}
       {(profile?.education?.length ?? 0) > 0 && (
         <p className="mt-2 text-[11px] text-slate-500">Education from your resume: {profile?.education?.map((entry) => [entry.degree, entry.institution, entry.end].filter(Boolean).join(', ')).join(' · ')}</p>
       )}
-      <details className="mt-2 text-xs">
-        <summary className="cursor-pointer text-brand-700">Correct a detail (optional)</summary>
-        <p className="my-1 text-[11px] text-slate-500">Leave a box empty to use the value from your resume / Naukri.</p>
-        {ROWS.map((row) => (
-          <label key={row.key} className="mb-1 grid grid-cols-2 items-center gap-2" title={row.group}>
-            <span className="text-slate-600">{row.label}</span>
-            {row.kind === 'yesno' ? (
-              <select value={overrides[row.key] === undefined ? '' : overrides[row.key] ? 'yes' : 'no'} onChange={(event) => setOverride(row.key, event.target.value, row.kind)}>
-                <option value="">(automatic)</option>
-                <option value="yes">Yes</option>
-                <option value="no">No</option>
-              </select>
-            ) : (
-              <input
-                type={row.kind === 'number' ? 'number' : 'text'}
-                value={overrides[row.key] === undefined ? '' : Array.isArray(overrides[row.key]) ? (overrides[row.key] as string[]).join(', ') : String(overrides[row.key])}
-                placeholder={show(profile?.autoFacts?.[row.key])}
-                onChange={(event) => setOverride(row.key, event.target.value, row.kind)}
-              />
-            )}
-          </label>
-        ))}
-      </details>
     </Section>
   );
 }

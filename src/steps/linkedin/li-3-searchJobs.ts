@@ -1,7 +1,8 @@
 /**
  * FILE: steps/linkedin/li-3-searchJobs.ts
  * WHAT: Finds NEW, FRESH LinkedIn Easy Apply jobs until "Jobs to find" (LinkedIn) is reached.
- *       Same plan as Naukri: your keywords x locations first, then titles suggested from your resume;
+ *       Same plan as Naukri: balanced over your job titles (equal share each, then the room left goes to titles
+ *       that still have results), then titles suggested from your resume;
  *       page 1, 2, 3... (25 per page) until LinkedIn has no more; searches used up today are remembered.
  *       Slow on purpose (6-12 s between pages) - LinkedIn watches for automation.
  * CALLED BY: orchestrator/runPipeline.ts (step LI_SEARCHING)
@@ -19,7 +20,7 @@ import { errorMessage, makeError } from '../../shared/errors';
 import { log } from '../../shared/log';
 import { searchPageSchema, type SearchCard } from '../../shared/messages';
 import { randomBetween } from '../../shared/sleep';
-import { buildSearchCombos, searchLogKey, type SearchCombo } from '../3-searchJobs';
+import { buildSearchCombos, searchLogKey, searchPasses, searchRoom, type SearchCombo, type SearchOutcome, type SearchRoom } from '../3-searchJobs';
 
 /** LinkedIn searches share the searchLog table with Naukri; the 'li:' prefix keeps them apart. */
 function liTask(combo: Pick<SearchCombo, 'keyword' | 'location'>, page: number) {
@@ -43,22 +44,31 @@ export async function searchLinkedInJobs(runId: number): Promise<void> {
   const settings = await getSettings();
   if (settings.keywords.length === 0) throw makeError('SETUP_MISSING', 'Add at least one search keyword in the Setup tab.');
   const limit = Math.min(Math.max(1, settings.linkedin.maxNewJobsPerRun), MAX_NEW_JOBS_PER_RUN_LIMIT);
-  for (const combo of buildSearchCombos(settings, await getProfile())) {
-    if (await db.searchLog.get(searchLogKey(todayDateString(), liTask(combo, 0)))) continue;
-    if (await searchAllPages(runId, combo, settings, limit)) {
-      await log('li-3-search', `Found ${limit} new LinkedIn jobs - search done.`);
-      return;
+  const passes = searchPasses(buildSearchCombos(settings, await getProfile()), limit, settings.keywords.length);
+  if (settings.keywords.length > 1) {
+    await log('li-3-search', `Finding ${limit} LinkedIn jobs: up to ${passes[0]!.quota} for each of your ${settings.keywords.length} job titles, then any room left goes to titles that still have results`);
+  }
+  for (const pass of passes) {
+    for (const combo of pass.combos) {
+      if (await db.searchLog.get(searchLogKey(todayDateString(), liTask(combo, 0)))) continue;
+      const result = await searchAllPages(runId, combo, settings, () => searchRoom(runId, 'linkedin', limit, combo.keyword, pass.quota));
+      if (result === 'run_full') {
+        await log('li-3-search', `Found ${limit} new LinkedIn jobs - search done.`);
+        return;
+      }
     }
   }
   await log('li-3-search', `Searched everything available today on LinkedIn: ${(await loadRun(runId)).counters.found} new jobs (goal ${limit}).`);
 }
 
-async function searchAllPages(runId: number, combo: SearchCombo, settings: Settings, limit: number): Promise<boolean> {
+async function searchAllPages(runId: number, combo: SearchCombo, settings: Settings, room: () => Promise<SearchRoom>): Promise<SearchOutcome> {
   for (let page = 1; page <= LINKEDIN_MAX_PAGES_PER_SEARCH; page += 1) {
     await checkpoint(runId);
     if (await db.searchLog.get(searchLogKey(todayDateString(), liTask(combo, page)))) continue;
-    const roomLeft = limit - (await loadRun(runId)).counters.found;
-    if (roomLeft <= 0) return true;
+    const left = await room();
+    if (left.run <= 0) return 'run_full';
+    if (left.keyword <= 0) return 'keyword_full';
+    const roomLeft = left.keyword;
     let cardCount = 0;
     try {
       const url = buildLinkedInSearchUrl({
@@ -71,7 +81,8 @@ async function searchAllPages(runId: number, combo: SearchCombo, settings: Setti
       cardCount = cards.length;
       let fresh = 0;
       for (const card of cards) {
-        if (fresh >= roomLeft) return true; // page left unmarked: the next run finishes it
+        // Share reached mid-page: the page stays unmarked, so the top-up pass or the next run finishes it.
+        if (fresh >= roomLeft) return (await room()).run <= 0 ? 'run_full' : 'keyword_full';
         if (await saveCardIfNew(runId, card, combo.keyword, settings.maxJobAgeDays)) fresh += 1;
       }
       await markSearched(combo, page, fresh, 'searched');
@@ -85,7 +96,7 @@ async function searchAllPages(runId: number, combo: SearchCombo, settings: Setti
     await waitWithCheckpoints(runId, randomBetween(LINKEDIN_DELAY_BETWEEN_PAGES_MS.min, LINKEDIN_DELAY_BETWEEN_PAGES_MS.max), WAIT_REASONS.betweenSearchPages);
   }
   await markSearched(combo, 0, 0, 'no more results today');
-  return false;
+  return 'exhausted';
 }
 
 async function saveCardIfNew(runId: number, card: SearchCard, keyword: string, maxJobAgeDays: number): Promise<boolean> {

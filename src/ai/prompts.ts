@@ -3,7 +3,8 @@
  * WHAT: The three Gemini prompts from BUILD_PROMPT §7 as plain functions. Each returns the text,
  *       Gemini's responseSchema, and the matching Zod schema.
  *       P2 = job match scorer (batched), P3 = screening-question answerer,
- *       P4 = company-website form filler (every open question on one form page in one call). (P1 lives in ai/profilePrompts.ts.)
+ *       P4 = company-website form filler (every open question on one form page in one call),
+ *       P5 = writes your "About me" / cover-letter template for Setup (you edit it before saving). (P1 lives in ai/profilePrompts.ts.)
  * CALLED BY: steps/2-buildProfile.ts, steps/6-scoreJobs.ts, steps/8-applyToJob.ts
  * IF IT BREAKS: wrong scores -> tune P2's scoring guide; made-up answers -> tighten P3's rules.
  */
@@ -289,5 +290,42 @@ Return JSON: { "answers": [ { "key": string, "answer": string[], "confidence": n
       required: ['answers'],
     },
     zodSchema: formAnswerSchema,
+  };
+}
+
+// ---------------- P5: "About me" / cover-letter template for Setup ----------------
+const profileTextSchema = z.object({ text: z.string().min(1) });
+
+export type ProfileTextKind = 'aboutMe' | 'coverLetter';
+
+export function profileTextPrompt(kind: ProfileTextKind, facts: Facts, profile: CandidateProfile, aboutMe: string): GeminiPrompt<string> {
+  const task = kind === 'aboutMe'
+    ? `Write the candidate's "About me" for job applications: 3-4 sentences, first person, max 600 characters.
+Who they are (current title, years of experience), their strongest skills with where they used them, and one concrete
+result or project from the resume. Plain and confident.`
+    : `Write a cover-letter TEMPLATE the candidate reuses for every job: 3 short paragraphs, first person, max 1,400
+characters, starting "Dear Hiring Team at {company}," and ending "Regards," then the candidate's name.
+Use the placeholders {company} and {title} (exactly like that, with curly braces) wherever the company name and the
+job title belong - they are filled in per job. Paragraph 1: the role ({title}) and who they are. Paragraph 2: their
+most relevant skills and results, from the resume only. Paragraph 3: availability (notice period if known) and thanks.`;
+  return {
+    promptName: kind === 'aboutMe' ? 'P5-about-me' : 'P5-cover-letter',
+    system: `You write job-application text for a candidate. Use ONLY facts from their resume, work history, skills and
+details: never invent employers, numbers, degrees, tools or achievements. No buzzwords ("passionate", "synergy",
+"leverage"), no brackets or placeholders other than {company} and {title}.`,
+    user: `${task}
+
+CANDIDATE DETAILS: ${JSON.stringify(facts)}
+CURRENT TITLE: ${profile.currentTitle} | TOTAL EXPERIENCE: ${profile.totalExperienceYears} yrs
+SKILLS: ${profileSkillsText(profile)}
+WORK HISTORY (newest first):
+${workHistoryText(profile.workHistory)}
+EDUCATION:
+${educationText(profile.education)}
+${kind === 'coverLetter' && aboutMe ? `THEIR OWN "ABOUT ME": ${aboutMe}\n` : ''}RESUME: ${profile.resumeText.slice(0, RESUME_CHARS_FOR_ANSWERS)}
+
+Return JSON: { "text": string } (use \n between paragraphs)`,
+    responseSchema: { type: 'OBJECT', properties: { text: { type: 'STRING' } }, required: ['text'] },
+    zodSchema: profileTextSchema.transform((reply) => reply.text.trim()),
   };
 }

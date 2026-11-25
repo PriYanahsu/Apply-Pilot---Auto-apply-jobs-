@@ -6,10 +6,11 @@
  * IF IT BREAKS: chrome://extensions -> ApplyPilot -> "service worker" link opens its console.
  */
 import { defineBackground } from 'wxt/utils/define-background';
-import { testGeminiModels } from '../ai/gemini';
+import { askGemini, testGeminiModels } from '../ai/gemini';
+import { profileTextPrompt } from '../ai/prompts';
 import { appendCompanyStep } from '../company/hosts';
 import { ALLOWED_EXTERNAL_EXTENSION_IDS, DAILY_RUN_ALARM_NAME, KEEP_ALIVE_ALARM_NAME, PROFILE_MAX_AGE_HOURS } from '../config';
-import { db, getProfile, getSettings, jobPlatform, updateJob } from '../db/database';
+import { db, getEffectiveFacts, getProfile, getSettings, jobPlatform, updateJob } from '../db/database';
 import type { Platform, Run, StepName } from '../db/types';
 import { isExecuting, onRunFinished, runPipeline } from '../orchestrator/runPipeline';
 import { createRun, getActiveRun, updateRun } from '../orchestrator/runState';
@@ -72,7 +73,16 @@ async function runPanelCommand(command: PanelCommand): Promise<unknown> {
     case 'UPDATE_DAILY_ALARM': return updateDailyAlarm();
     case 'START_FRESH': return startFresh(command.platform);
     case 'ASSIST_FILL_TAB': return assistFillTab(command.tabId, command.jobId);
+    case 'WRITE_PROFILE_TEXT': return writeProfileText(command.kind, command.aboutMe);
   }
+}
+
+/** Setup "Write with AI": your About me / cover-letter template from your resume and details. You edit it before saving. */
+async function writeProfileText(kind: 'aboutMe' | 'coverLetter', aboutMe: string): Promise<string> {
+  const profile = await getProfile();
+  if (!profile) throw makeError('SETUP_MISSING', 'Read your resume and profile in Setup first, so the AI has something to write from.');
+  const settings = await getSettings();
+  return askGemini(profileTextPrompt(kind, getEffectiveFacts(settings, profile, settings.platform), profile, aboutMe));
 }
 
 async function handleExternalCommand(command: ExternalCommand): Promise<CommandResult<unknown>> {

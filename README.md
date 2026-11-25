@@ -103,6 +103,12 @@ Your key stays only in your own Chrome and is sent only to Google.
 | **Start fresh** | Clears today's searches so you can search again |
 | Header dropdown | Switches between **Naukri** and **LinkedIn** |
 
+## How searching works
+
+- **Balanced over your job titles.** "Jobs to find" is split evenly: 150 jobs over 3 titles = up to 50 each. Each title is searched (every city, page after page) until it has its share or the site has no more fresh jobs.
+- **Nothing wasted.** If a title runs out early, the room left goes to the titles that still have results, then to titles suggested from your resume.
+- Searches already used up today are skipped; tomorrow starts fresh.
+
 ## How matching works
 
 Each job gets a score from 0 to 100:
@@ -190,7 +196,8 @@ Many jobs say "Apply on company website". ApplyPilot applies to those **last**, 
 | Verification code, captcha, online test, a required file it doesn't have | Goes to **Review** with the reason. Never bypassed |
 
 - **Setup → Your details** shows a "Ready for company-website forms" meter: fill what it lists as missing (PIN code, LinkedIn URL, work authorization…).
-- **Setup → Company-site applications**: on/off, any website, limits per run and per site per day, diversity questions ("prefer not to say" by default), consent boxes, your "about me" and cover-letter texts.
+- **Setup → Company-site applications**: on/off, any website, limits per run and per site per day, diversity questions ("prefer not to say" by default), consent boxes, and your "About me" and cover letter: type them, or press **Write with AI** to draft them from your resume, then edit and Save. The cover letter uses `{company}` and `{title}`, filled in for each job. Left empty, the AI writes a fresh one for every job.
+- **Setup → Your details**: every detail is an editable box with the value read from your resume / profile filled in. Type over anything; ✕ returns to the automatic value.
 - **Fill this page**: open any application form yourself and press it (Setup, or the job card). ApplyPilot fills what it can and stops; you click Submit.
 - **Debug → Company sites by website** lists every company-site job by site, so you can see none was skipped and which sites matter most.
 
@@ -264,6 +271,7 @@ The libraries allowed by the brief: WXT, React, Tailwind, Dexie, pdfjs-dist, Zod
 | `@wxt-dev/module-react` | WXT's official React integration. |
 | `@tailwindcss/vite` | How Tailwind v4 plugs into Vite. |
 | `vitest`, `jsdom` | Unit tests. jsdom gives parser tests a DOM to read the HTML fixtures. |
+| `fake-indexeddb` | Tests only: an in-memory IndexedDB, so the side panel and search tests run on the real Dexie database. Never shipped in the extension. |
 | `@types/chrome`, `@types/node`, `@types/react*`, `typescript` | Types only. |
 
 `package.json` pins `@vitejs/plugin-react` to 5.1.0 through `overrides`, because newer versions need Vite 8, which this WXT version doesn't use yet.

@@ -22,6 +22,7 @@ import ActivityLog from './run/ActivityLog';
 import { AnswerModeSwitch, LinkedInNotice, OtherSiteRunning } from './run/RunCards';
 import RunProgress from './run/RunProgress';
 import SetupChecklist from './run/SetupChecklist';
+import { usePlatform } from '../usePlatform';
 
 /** The three numbers you change most, for the selected site: jobs to find, match score to apply, applies per run. */
 function RunLimits({ settings }: { settings: Settings }) {
@@ -76,9 +77,10 @@ function TodaysSearches({ settings }: { settings: Settings }) {
 
 export default function RunTab({ goTo }: TabProps) {
   const settings = useLiveQuery(() => getSettings());
-  const platform = settings?.platform ?? 'naukri';
+  const platform = usePlatform();
   // The latest run for the site picked in the header (runs from before LinkedIn support count as Naukri).
-  const lastRun = useLiveQuery(async () => (await db.runs.orderBy('id').reverse().toArray()).find((run) => (run.platform ?? 'naukri') === platform), [platform]);
+  // null = no run yet; undefined = still loading (show nothing, so "No runs yet" never flashes before your run).
+  const lastRun = useLiveQuery(async () => (await db.runs.orderBy('id').reverse().toArray()).find((run) => (run.platform ?? 'naukri') === platform) ?? null, [platform]);
   const setup = useSetupStatus();
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
@@ -109,7 +111,7 @@ export default function RunTab({ goTo }: TabProps) {
   const activeRun = useLiveQuery(async () => (await db.runs.where('state').anyOf('running', 'paused').toArray()).pop());
   const otherSiteRun = activeRun && (activeRun.platform ?? 'naukri') !== platform ? activeRun : undefined;
   const limits = settings ? platformLimits(settings) : null;
-  const siteName = PLATFORM_NAMES[settings?.platform ?? 'naukri'];
+  const siteName = PLATFORM_NAMES[platform];
   const canStart = setup.complete && !isActive && !otherSiteRun;
 
   return (
@@ -164,7 +166,7 @@ export default function RunTab({ goTo }: TabProps) {
         <Message kind="error" text={error} />
       </Card>
 
-      {lastRun ? (
+      {lastRun === undefined ? null : lastRun ? (
         <>
           <RunProgress run={lastRun} send={send} />
           {lastRun.id !== undefined && <ActivityLog runId={lastRun.id} />}
