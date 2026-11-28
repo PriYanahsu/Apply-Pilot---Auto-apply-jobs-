@@ -16,6 +16,7 @@ import {
 import { countAppliedToday, db, getProfile, getSettings, jobPlatform, todayDateString, updateJob } from '../../db/database';
 import type { CandidateProfile, Job, QaItem, Settings } from '../../db/types';
 import { isJobTooOld } from '../../matching/postedDate';
+import { allowJobSitePopups } from '../../orchestrator/allowJobSitePopups';
 import { hasSitePermission, workerCompanyClient, type CompanyClient } from '../../orchestrator/companyClient';
 import { isRunLevelError } from '../../orchestrator/jobFailures';
 import { bumpCounter, checkpoint, loadRun, WAIT_REASONS, waitWithCheckpoints } from '../../orchestrator/runState';
@@ -28,17 +29,17 @@ import {
 } from '../../shared/messages';
 import { randomBetween, sleep } from '../../shared/sleep';
 import { adapterFor } from '../../company/adapters';
-import { ACP_PAGE_PATH } from '../../naukri/selectors';
+import { ACP_PAGE_PATH, NAUKRI_COMPANY_REDIRECT_PATH } from '../../naukri/selectors';
 import { applyFormUrl, classifyHost, hostOfUrl, isOffsiteUrl } from '../../company/hosts';
 import { appliedTodayOnHost, findDuplicateApplication } from '../../company/policy';
 import { filterJob } from '../4-filterJobs';
-import { companyLinkFromJobData } from '../5-enrichJobs';
 import { effectiveDailyCap, compareForQueue } from '../7-queueJobs';
 import type { ApplyOutcome } from '../8-applyToJob';
 import { linkedInDailyCap } from '../linkedin/li-7-queueJobs';
 import { fillCompanyPage, type UnansweredQuestion } from './fillCompanyPage';
 
-const CLICK_REDIRECT_WAIT_MS = 8_000;
+// Naukri may open its own redirect tab first, which then opens the company site.
+const CLICK_REDIRECT_WAIT_MS = 15_000;
 const APPLY_CLICK_WAIT_MS = 5_000;
 const NEW_PAGE_SETTLE_MS = 3_000;
 const SHORT_DESCRIPTION_CHARS = 300;
@@ -110,8 +111,6 @@ async function resolveCompanyUrl(job: Job): Promise<string | PageChanged> {
   if (detail.applyType === 'closed') return { changed: 'closed', site };
   if (detail.applyType !== 'external') return { changed: 'in_platform', site };
   if (detail.companyUrl) await rememberUrl(job, detail.companyUrl);
-  // Naukri's own job data usually holds the company link: open it directly, no click on Naukri needed.
-  if (!knownUrl(job) && !linkedIn) await rememberUrl(job, await companyLinkFromJobData(job.jobId));
   return knownUrl(job) || clickThrough(job, linkedIn ? 'LI_CLICK_EXTERNAL' : 'CLICK_COMPANY_SITE');
 }
 
@@ -147,35 +146,62 @@ async function clickThrough(job: Job, command: 'CLICK_COMPANY_SITE' | 'LI_CLICK_
   }
   const landed = await waitForNewPage(before, workerId, beforeUrl, CLICK_REDIRECT_WAIT_MS);
   if (landed && isOffsiteUrl(landed)) await rememberUrl(job, landed);
-  else if (landed.includes(ACP_PAGE_PATH)) await rememberUrl(job, await readAcpLink(job));
-  else if (command === 'CLICK_COMPANY_SITE') await rememberUrl(job, await followBlockedTab(job));
+  else if (command === 'CLICK_COMPANY_SITE') await rememberUrl(job, await followNaukriRedirect(job, landed));
   return knownUrl(job);
 }
 
 /**
- * Nothing opened: Chrome blocks the new tab Naukri opens after a click no person made. The open-catcher wrote
- * down where it was going - the company's site (used as is) or Naukri's showAcp page (opened here and read).
+ * The click did not reach the company site. Naukri tried to open its redirect link (saveCompanyApply) in a new
+ * tab, Chrome blocked it (no person clicked), and Naukri showed /myapply/showAcp instead - a page with no link.
+ * The open-catcher wrote the redirect link down: opening it in the worker tab records the apply on Naukri and
+ * forwards to the company's site, exactly as a person's click does. Last resort: read a link from showAcp.
  */
-async function followBlockedTab(job: Job): Promise<string> {
+async function followNaukriRedirect(job: Job, landed: string): Promise<string> {
   let opened = '';
   try {
     opened = (await sendToContent({ type: 'READ_OPENED_ADDRESS' }, openedAddressSchema, context(job))).url;
   } catch (error) {
     if (isRunLevelError(error)) throw error;
     await log('company-apply', `Could not read the address Naukri tried to open: ${errorMessage(error)}`, { jobId: job.jobId, level: 'warn' });
-    return '';
   }
-  if (!opened) {
-    await log('company-apply', 'Naukri did not try to open any page after the click', { jobId: job.jobId, level: 'warn' });
-    return '';
-  }
-  if (!opened.includes(ACP_PAGE_PATH)) {
+  if (opened && isOffsiteUrl(opened)) {
     await log('company-apply', `Chrome blocked Naukri's new tab - using the address it tried to open: ${opened}`, { jobId: job.jobId });
     return opened;
   }
-  await log('company-apply', 'Chrome blocked Naukri\'s new tab - opening its "apply on company site" page here', { jobId: job.jobId });
-  await navigateWorkerTab(opened);
-  return readAcpLink(job);
+  if (opened.includes(NAUKRI_COMPANY_REDIRECT_PATH)) {
+    await log('company-apply', 'Chrome blocked Naukri\'s new tab - opening Naukri\'s company-site redirect link in this tab', { jobId: job.jobId });
+    const reached = await openNaukriRedirect(opened);
+    if (isOffsiteUrl(reached)) {
+      await log('company-apply', `Naukri forwarded to ${reached}`, { jobId: job.jobId });
+      return reached;
+    }
+    await log('company-apply', `Naukri's redirect link stayed on ${reached || 'Naukri'} - no company site`, { jobId: job.jobId, level: 'warn' });
+    return '';
+  }
+  if (opened.includes(ACP_PAGE_PATH) && !landed.includes(ACP_PAGE_PATH)) {
+    await navigateWorkerTab(opened);
+    return readAcpLink(job);
+  }
+  if (!opened) await log('company-apply', 'Naukri did not try to open any page after the click', { jobId: job.jobId, level: 'warn' });
+  return landed.includes(ACP_PAGE_PATH) ? readAcpLink(job) : '';
+}
+
+/** Opens Naukri's redirect link in the worker tab and waits until it has forwarded off Naukri (or time runs out). */
+async function openNaukriRedirect(url: string): Promise<string> {
+  try {
+    await navigateWorkerTab(url);
+  } catch (error) {
+    // The forward to a slow company site can outlast the load wait; where the tab got to is checked below.
+    if (isRunLevelError(error)) throw error;
+    console.log('[company] Naukri redirect still loading', error);
+  }
+  const deadline = Date.now() + CLICK_REDIRECT_WAIT_MS;
+  let here = await getWorkerTabUrl();
+  while (!isOffsiteUrl(here) && Date.now() < deadline) {
+    await sleep(500);
+    here = await getWorkerTabUrl();
+  }
+  return here;
 }
 
 /**
@@ -198,33 +224,43 @@ async function readAcpLink(job: Job): Promise<string> {
  * After a click: the URL of a page it opened - in this tab (navigation) or in a new tab (which is closed;
  * the caller opens that URL in the worker tab). Empty when nothing navigated (the page changed in place).
  */
-async function waitForNewPage(tabsBefore: Set<number | undefined>, workerId: number, beforeUrl: string, waitMs: number): Promise<string> {
+export async function waitForNewPage(tabsBefore: Set<number | undefined>, workerId: number, beforeUrl: string, waitMs: number): Promise<string> {
   const deadline = Date.now() + waitMs;
   let lastSeen = '';
-  let strayTab: number | undefined; // a tab still on the job site's redirect page when time runs out
+  // The worker tab and every tab opened from it after the click (Naukri's redirect tab can open the company site
+  // in yet another tab). A tab with no opener counts too: Naukri opens company sites with "noopener", which hides
+  // the opener. A tab you open from another page has that page as its opener and is left alone.
+  const chain = new Set<number>([workerId]);
+  const stray = new Set<number>();
   while (Date.now() < deadline) {
     const here = await getWorkerTabUrl();
     if (here && here !== beforeUrl && /^https?:/i.test(here)) {
       // Naukri / LinkedIn often pass through their own redirect page first: wait for the company's page.
-      if (isOffsiteUrl(here)) return here;
+      if (isOffsiteUrl(here)) return closeTabs(stray, here);
       lastSeen = here;
     }
-    // A tab opened by the worker tab - or with no opener at all: Naukri opens company sites with "noopener",
-    // which hides the opener. A tab you open from another page has that page as its opener and is left alone.
-    const tabs = (await chrome.tabs.query({})).filter((tab) => tab.id !== undefined && tab.id !== workerId && !tabsBefore.has(tab.id)
-      && (tab.openerTabId === workerId || tab.openerTabId === undefined));
-    const opened = tabs.find((tab) => /^https?:/i.test(tab.url || tab.pendingUrl || ''));
-    const openedUrl = opened ? opened.url || opened.pendingUrl || '' : '';
-    if (opened?.id !== undefined && isOffsiteUrl(openedUrl)) {
-      await chrome.tabs.remove(opened.id);
-      return openedUrl;
+    const opened = (await chrome.tabs.query({})).filter((tab) => tab.id !== undefined && tab.id !== workerId && !tabsBefore.has(tab.id)
+      && (tab.openerTabId === undefined || chain.has(tab.openerTabId)));
+    for (const tab of opened) {
+      chain.add(tab.id as number);
+      const openedUrl = tab.url || tab.pendingUrl || '';
+      if (isOffsiteUrl(openedUrl)) {
+        stray.add(tab.id as number); // the caller opens this address in the worker tab
+        return closeTabs(stray, openedUrl);
+      }
+      if (/^https?:/i.test(openedUrl)) stray.add(tab.id as number);
     }
-    strayTab = opened?.id;
     await sleep(500);
   }
-  if (strayTab !== undefined) await chrome.tabs.remove(strayTab).catch((error) => console.log('[company] could not close the redirect tab', error));
+  await closeTabs(stray, '');
   if (lastSeen) await log('company-apply', `After the click the tab only reached ${lastSeen} (still the job site)`);
   return lastSeen;
+}
+
+/** Closes the extra tabs a click opened (the worker tab carries on), then returns `url`. */
+async function closeTabs(tabIds: Set<number>, url: string): Promise<string> {
+  for (const tabId of tabIds) await chrome.tabs.remove(tabId).catch((error) => console.log('[company] could not close an opened tab', error));
+  return url;
 }
 
 async function leaveForYou(job: Job, reason: string): Promise<ApplyOutcome> {
@@ -522,6 +558,7 @@ export async function applyCompanySites(runId: number): Promise<void> {
   }, {});
   await log('company-apply', `In-platform queue is empty. ${jobs.length} company-site jobs (${Object.entries(tiers).map(([tier, count]) => `${count} ${tier}`).join(', ') || 'none'}). Applying to up to ${budget}.`);
 
+  if (jobs.length > 0) await allowJobSitePopups();
   const memory: RunMemory = { signInHosts: new Set() };
   let started = 0;
   for (const job of jobs) {

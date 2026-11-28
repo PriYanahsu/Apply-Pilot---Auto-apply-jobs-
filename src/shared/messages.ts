@@ -227,7 +227,7 @@ export type CompanyForm = z.infer<typeof companyFormSchema>;
 export const companyFillSchema = z.object({ filled: z.boolean(), options: z.array(z.string()) });
 export const optionsSchema = z.object({ options: z.array(z.string()) });
 export const acpLinkSchema = z.object({ url: z.string(), from: z.string() });
-export const jobApiLinkSchema = z.object({ url: z.string() });
+export const jobApiLinkSchema = z.object({ url: z.string(), answer: z.string() });
 export const openedAddressSchema = z.object({ url: z.string() });
 export const applyClickSchema = z.object({ clicked: z.boolean(), href: z.string(), opensNewTab: z.boolean(), text: z.string() });
 

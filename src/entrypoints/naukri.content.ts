@@ -6,7 +6,7 @@
  * IF IT BREAKS: open the worker tab's DevTools console - every command is logged with a [content] prefix.
  *   NOTE: this script runs on naukri.com's origin, so it can NOT use our IndexedDB or log() helper.
  */
-import { readAcpCompanyLink, readJobApiCompanyLink, readOpenedAddress } from '../naukri/readAcpPage';
+import { askJobApi, readAcpCompanyLink, readOpenedAddress } from '../naukri/readAcpPage';
 import { defineContentScript } from 'wxt/utils/define-content-script';
 import { SNAPSHOT_HTML_MAX_CHARS } from '../config';
 import { readSearchPage } from '../naukri/readSearchPage';
@@ -60,7 +60,7 @@ async function runCommand(command: ContentCommand): Promise<unknown> {
     case 'CLICK_COMPANY_SITE': return clickCompanySite();
     case 'READ_ACP_LINK': return readAcpCompanyLink();
     case 'READ_OPENED_ADDRESS': return readOpenedAddress();
-    case 'READ_JOB_API_LINK': return readJobApiCompanyLink(command.jobId).then((url) => ({ url }));
+    case 'READ_JOB_API_LINK': return askJobApi(command.jobId);
     case 'DETECT_APPLY_RESULT': return detectApplyResult(command.timeoutMs);
     case 'READ_CHATBOT': return readChatbotWithAllOptions();
     case 'ANSWER_CHATBOT': return answerChatbot(command.answer, command.inputType, command.send);

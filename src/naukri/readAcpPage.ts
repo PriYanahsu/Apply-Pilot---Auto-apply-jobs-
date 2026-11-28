@@ -12,7 +12,7 @@
  */
 import { companyUrlFromHref, detectAts, isOffsiteUrl } from '../company/hosts';
 import { cleanText, makeError, waitForCondition } from './domHelpers';
-import { ACP_LINK_KEYS, ACP_LINK_TEXT, ACP_NOT_COMPANY_HOSTS, ACP_PAGE_PATH, ACP_SITE_CHROME } from './selectors';
+import { ACP_LINK_KEYS, ACP_LINK_TEXT, ACP_NOT_COMPANY_HOSTS, ACP_PAGE_PATH, ACP_SITE_CHROME, NAUKRI_COMPANY_REDIRECT_PATH } from './selectors';
 
 const ACP_WAIT_MS = 6_000;
 const OPENED_KEY = 'applypilot:opened';
@@ -44,13 +44,14 @@ function fromOpenedTab(): string {
 }
 
 /**
- * After clicking "Apply on company site" on the JOB page: where Naukri tried to go. Chrome blocks that new tab
- * (no person clicked), so the job page stays put. Either the company's own site, or Naukri's showAcp page
- * (which the background then opens and reads); anything else is ''.
+ * After clicking "Apply on company site": where Naukri tried to go in the new tab Chrome blocked. Either the
+ * company's own site, Naukri's redirect link (saveCompanyApply - the background opens it and Naukri forwards to
+ * the company), or Naukri's showAcp page; anything else is ''.
  */
 export function readOpenedAddress(): { url: string } {
   const noted = notedAddress();
-  if (noted.includes(ACP_PAGE_PATH) && /^https:\/\/([a-z0-9-]+\.)*naukri\.com\//i.test(noted)) return { url: noted };
+  const naukriPage = /^https:\/\/([a-z0-9-]+\.)*naukri\.com\//i.test(noted);
+  if (naukriPage && (noted.includes(NAUKRI_COMPANY_REDIRECT_PATH) || noted.includes(ACP_PAGE_PATH))) return { url: noted };
   return { url: usable(noted) };
 }
 
@@ -70,11 +71,6 @@ function linkInJobData(value: unknown, depth = 0): string {
   return '';
 }
 
-/** Naukri's job API for the job this page is about (showAcp?file=<jobId>), with your own login. */
-async function fromJobApi(): Promise<string> {
-  return readJobApiCompanyLink(new URL(location.href).searchParams.get('file') ?? '');
-}
-
 /**
  * The company's apply link from Naukri's own job data, read as you - without clicking anything on Naukri.
  * Used when a company-site job is first read (5-enrichJobs) and before clicking "Apply on company site".
@@ -83,8 +79,8 @@ export async function readJobApiCompanyLink(jobId: string): Promise<string> {
   return (await askJobApi(jobId)).url;
 }
 
-/** Naukri's job data for one job: the company link (or '') and what Naukri answered, for the evidence report. */
-async function askJobApi(jobId: string): Promise<{ url: string; answer: string }> {
+/** Naukri's job data for one job: the company link (or '') and what Naukri answered, for the log and the report. */
+export async function askJobApi(jobId: string): Promise<{ url: string; answer: string }> {
   if (!/^\d+$/.test(jobId)) return { url: '', answer: `no job id in the page address ("${jobId}")` };
   try {
     const response = await fetch(JOB_API_URL(jobId), { credentials: 'include', headers: JOB_API_HEADERS });
@@ -221,9 +217,7 @@ export async function readAcpCompanyLink(): Promise<{ url: string; from: string 
     // The page draws its "go to company website" part, or calls window.open, with JavaScript after loading.
     return await waitForCondition(findCompanyLink, ACP_WAIT_MS, 'No company link on the page');
   } catch (error) {
-    console.log('[acp] no company link on the page - asking Naukri\'s job data', error);
-    const fromApi = await fromJobApi();
-    if (fromApi) return { url: fromApi, from: "Naukri's job data" };
+    console.log('[acp] no company link on the page', error);
     const failure = makeError('SELECTOR_MISSING', 'Naukri\'s "apply on company site" page shows no company link ApplyPilot can read - Debug > "Copy company-site report"', 'acpCompanyLink');
     failure.evidence = await describeAcpPage();
     throw failure;

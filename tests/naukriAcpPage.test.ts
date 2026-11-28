@@ -90,6 +90,12 @@ describe('on the job page, after clicking "Apply on company site" (Chrome blocke
     expect(readOpenedAddress()).toEqual({ url: 'https://careers.eagletechnosys.com/apply?job=7' });
   });
 
+  it('gives Naukri\'s company-site redirect link (saveCompanyApply), which forwards to the company when opened', () => {
+    forgetOpenedAddress();
+    noted('https://www.naukri.com/cloudgateway-apply/apply-services/v0/apply/saveCompanyApply?id=&file=261126503112&logstr=jdrestapi');
+    expect(readOpenedAddress()).toEqual({ url: 'https://www.naukri.com/cloudgateway-apply/apply-services/v0/apply/saveCompanyApply?id=&file=261126503112&logstr=jdrestapi' });
+  });
+
   it('gives Naukri\'s own "apply on company site" page, so the background can open and read it', () => {
     forgetOpenedAddress();
     noted('https://www.naukri.com/myapply/showAcp?file=281126014418&multiApplyResp=%7B%7D');

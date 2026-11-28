@@ -88,6 +88,10 @@ export const BUTTON_TEXT = {
 
 // Naukri's "apply on company site" page (/myapply/showAcp): where the company link sits (naukri/readAcpPage.ts).
 export const ACP_PAGE_PATH = '/myapply/showAcp';
+// What "Apply on company site" opens in a new tab: /cloudgateway-apply/apply-services/v0/apply/saveCompanyApply?file=<jobId>.
+// It records the apply on Naukri and forwards to the company's site. Chrome blocks that tab when ApplyPilot clicks,
+// and Naukri then shows showAcp ("You were redirected to the company website") with no link on it.
+export const NAUKRI_COMPANY_REDIRECT_PATH = '/saveCompanyApply';
 // Whole phrases only: Naukri's own menu has "Companies", "Company reviews", "Salaries"... which are NOT the job's company.
 export const ACP_LINK_TEXT = /company('s)? (web)?site|go to (the )?(company|website)|continue|proceed|apply (now|here|on)|click here|redirect|visit (the )?(company|website|site)|careers? (page|site)/i;
 // Naukri's menu, header and footer: never the place of the company link.

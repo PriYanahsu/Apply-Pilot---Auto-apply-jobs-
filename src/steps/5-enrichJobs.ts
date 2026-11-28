@@ -78,8 +78,8 @@ async function enrichOneJob(runId: number, job: Job): Promise<void> {
 
   if (detail.applyType === 'external') {
     // Scored with the other jobs, then applied in COMPANY_APPLYING after the Naukri queue is empty.
-    // The company link is read NOW from Naukri's job data, so that step opens the company site directly.
-    const companyUrl = detail.companyUrl || await companyLinkFromJobData(job.jobId);
+    // Naukri's job data refuses scripts (HTTP 406 "recaptcha required"): the link is read by clicking, in that step.
+    const companyUrl = detail.companyUrl;
     await updateJob(job.jobId, { ...changes, status: 'enriched', companySite: true, ...(companyUrl ? { companyUrl } : {}) });
     await log('5-enrich', companyUrl ? `Company-site job - link saved: ${companyUrl}` : 'Company-site job - link not in Naukri\'s data; it is read by clicking later', { jobId: job.jobId });
   } else if (detail.applyType === 'already_applied') {
@@ -88,17 +88,5 @@ async function enrichOneJob(runId: number, job: Job): Promise<void> {
   } else {
     await updateJob(job.jobId, { ...changes, status: 'enriched' });
     await log('5-enrich', `Enriched (${skills.length} skills, ${detail.description.length} chars JD)`, { jobId: job.jobId });
-  }
-}
-
-/** The company's apply link from Naukri's own job data (no click on Naukri). Empty when Naukri does not say. */
-export async function companyLinkFromJobData(jobId: string): Promise<string> {
-  try {
-    const { url } = await sendToContent({ type: 'READ_JOB_API_LINK', jobId }, jobApiLinkSchema, { step: '5-enrich', jobId });
-    return url;
-  } catch (error) {
-    if (isRunLevelError(error)) throw error;
-    await log('5-enrich', `Could not read the company link from Naukri's job data: ${errorMessage(error)}`, { jobId, level: 'warn' });
-    return '';
   }
 }
