@@ -10,7 +10,7 @@
  * CALLED BY: orchestrator/runPipeline.ts (step COMPANY_APPLYING)
  */
 import {
-  COMPANY_DELAY_BETWEEN_APPLIES_MS, COMPANY_FORM_TIMEOUT_MS, COMPANY_MAX_APPLY_CLICKS, COMPANY_MAX_FORM_PAGES, COMPANY_PAGE_READY_TIMEOUT_MS,
+  COMPANY_CAPTCHA_WAIT_MS, COMPANY_DELAY_BETWEEN_APPLIES_MS, COMPANY_FIX_TRIES, COMPANY_FORM_TIMEOUT_MS, COMPANY_MAX_APPLY_CLICKS, COMPANY_MAX_FORM_PAGES, COMPANY_PAGE_READY_TIMEOUT_MS,
   DUPLICATE_LOOKBACK_DAYS, JOB_DESCRIPTION_CHARS_FOR_SCORING,
 } from '../../config';
 import { countAppliedToday, db, getProfile, getSettings, jobPlatform, todayDateString, updateJob } from '../../db/database';
@@ -368,7 +368,7 @@ async function walkSite(runId: number, job: Job, settings: Settings, profile: Ca
   let form = await waitReady(client, job);
   let applyClicks = 0;
   let formPages = 0;
-  let retriedErrors = false;
+  let fixTries = 0; // the site refused this page: boxes fixed and Next / Submit pressed again
   let submitted = false; // Submit was clicked and the site has not said "no" (errors) since
   let lastSite = '';
 
@@ -392,6 +392,14 @@ async function walkSite(runId: number, job: Job, settings: Settings, profile: Ca
       await updateJob(job.jobId, { status: 'closed', error: `${site} says this job is closed or no longer available` });
       await log('company-apply', `Closed - ${site} says the job is no longer available`, { jobId: job.jobId });
       return 'external';
+    }
+    if (form.page === 'captcha') {
+      // A whole-page "verify you are human" check: you click it, then the application carries on by itself.
+      const after = await waitForYou(runId, job, client, site);
+      if (after) {
+        form = after;
+        continue;
+      }
     }
     const blocked = handOff(form, site);
     if (blocked) {
@@ -419,8 +427,10 @@ async function walkSite(runId: number, job: Job, settings: Settings, profile: Ca
       if (unanswered) return markNeedsReview(job, qa, unanswered);
       await checkpoint(runId); // Stop / Pause pressed while the page was filled: never click Next / Submit
     }
-    if (form.captcha && !dryRun) {
-      return markNeedsReview(job, qa, { question: `Captcha on ${site}`, inputType: 'captcha', options: [], reason: `${site} shows a captcha on the form. ApplyPilot never solves captchas - open the site, solve it and submit there.` });
+    if (form.captcha && !form.captchaSolved && !dryRun) {
+      const after = await waitForYou(runId, job, client, site);
+      if (!after) return markNeedsReview(job, qa, { question: `Captcha on ${site}`, inputType: 'captcha', options: [], reason: `${site} shows a captcha on the form and nobody solved it within ${COMPANY_CAPTCHA_WAIT_MS / 60_000} minutes. ApplyPilot never solves captchas - open the site, solve it and submit there, or press "Try again" when you are at the computer.` });
+      form = after;
     }
 
     // Live mode: from here the click may be Submit. If Chrome restarts now, the job must not be submitted again.
@@ -438,18 +448,67 @@ async function walkSite(runId: number, job: Job, settings: Settings, profile: Ca
     if (next === 'left_site') return markFailed(job, qa, `After ${click.action} the site went back to Naukri / LinkedIn - check this application by hand`);
     form = next;
     if (form.page !== 'form') continue;
-    if (form.errors.length > 0) {
+    const problems = pageProblems(form, form.signature === previous);
+    if (problems.length > 0) {
       submitted = false; // the site refused the page, so nothing was sent: fixing it and pressing Submit again is safe
-      if (retriedErrors) return markNeedsReview(job, qa, { question: form.fields.find((field) => field.error)?.label ?? 'Form error', inputType: 'text', options: [], reason: `The site did not accept: ${form.errors.join('; ')}` });
-      retriedErrors = true;
+      if (fixTries >= COMPANY_FIX_TRIES) {
+        return markNeedsReview(job, qa, { question: form.fields.find((field) => field.error)?.label ?? 'Form error', inputType: 'text', options: [], reason: `${site} still did not accept the form after ${fixTries} fixes: ${problems.join('; ')}` });
+      }
+      fixTries += 1;
       formPages -= 1;
-      await log('company-apply', `Site rejected an answer (${form.errors.join('; ')}) - answering again`, { jobId: job.jobId, level: 'warn' });
+      await log('company-apply', `${site} did not accept ${click.action}: ${problems.join('; ')} - fixing those boxes and trying again (${fixTries}/${COMPANY_FIX_TRIES})`, { jobId: job.jobId, level: 'warn' });
       continue;
     }
-    if (form.signature !== previous) retriedErrors = false; // a new page gets its own retry
+    if (form.signature !== previous) fixTries = 0; // a new page gets its own tries
+    else if (form.captcha && !form.captchaSolved) submitted = false; // the captcha only showed on Submit: nothing was sent yet
     else if (!submitted) return markFailed(job, qa, `Clicked ${click.action} on ${site} but the form did not move on`);
   }
   return markFailed(job, qa, `The application had more than ${COMPANY_MAX_FORM_PAGES} pages`);
+}
+
+/**
+ * Why the site refused Next / Submit: the messages it shows (under boxes and above the form), and - when the page
+ * did not move at all - every required box that is still empty (sites often just do nothing then).
+ */
+export function pageProblems(form: CompanyForm, stuck: boolean): string[] {
+  const empty = stuck ? form.fields.filter((field) => field.required && field.kind !== 'resume' && field.value.length === 0).map((field) => `"${field.label}" is empty`) : [];
+  return Array.from(new Set([...form.errors.filter((error) => error !== 'invalid'), ...form.fields.filter((field) => field.error === 'invalid').map((field) => `"${field.label}" is marked invalid`), ...empty]));
+}
+
+/**
+ * A captcha or "verify you are human" check. ApplyPilot never solves those: it brings the tab to the front, tells you,
+ * and waits while you solve it - then the application carries on by itself (and Submit is pressed for you).
+ * Returns the page after you solved it, or null when nobody did within COMPANY_CAPTCHA_WAIT_MS.
+ */
+async function waitForYou(runId: number, job: Job, client: CompanyClient, site: string): Promise<CompanyForm | null> {
+  const tabId = await getWorkerTabId();
+  try {
+    const tab = await chrome.tabs.update(tabId, { active: true });
+    if (tab?.windowId !== undefined) await chrome.windows.update(tab.windowId, { focused: true });
+    await chrome.notifications.create({
+      type: 'basic', iconUrl: chrome.runtime.getURL('/icon/128.png'), title: 'ApplyPilot needs you for a moment',
+      message: `${site} shows a captcha. Solve it in the ApplyPilot tab - the application then continues by itself.`,
+    });
+  } catch (error) {
+    console.log('[company] could not show the tab / notification', error);
+  }
+  await log('company-apply', `Captcha on ${site} - waiting up to ${COMPANY_CAPTCHA_WAIT_MS / 60_000} min for you to solve it in the ApplyPilot tab`, { jobId: job.jobId, level: 'warn' });
+  const deadline = Date.now() + COMPANY_CAPTCHA_WAIT_MS;
+  while (Date.now() < deadline) {
+    await waitWithCheckpoints(runId, 3_000, WAIT_REASONS.waitingForYou);
+    let now: CompanyForm;
+    try {
+      now = await client.send({ type: 'CO_READ_FORM' }, companyFormSchema, job.jobId);
+    } catch (error) {
+      if (isRunLevelError(error)) throw error;
+      continue; // the check page is reloading after you solved it
+    }
+    if (now.page !== 'captcha' && (!now.captcha || now.captchaSolved)) {
+      await log('company-apply', `Captcha on ${site} solved - carrying on`, { jobId: job.jobId });
+      return now;
+    }
+  }
+  return null;
 }
 
 /** The per-site rules for a site we just reached: "Any company website", a sign-in wall seen earlier, the per-site daily limit. */

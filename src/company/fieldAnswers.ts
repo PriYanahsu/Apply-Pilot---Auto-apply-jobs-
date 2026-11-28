@@ -107,6 +107,24 @@ const NOUN_IDENTITIES = new Set<FieldIdentity>([
 ]);
 const NOT_A_PROFILE_FIELD = /pronounc|phonetic|emergency contact|reference|referee|manager('s)? (name|email|phone)|supervisor/;
 
+// The control itself says what it holds (type="email", autocomplete="family-name", name="email"): that beats a
+// label, which on some sites belongs to the field next to it ("Last name" read for the email box).
+const DECLARED_TOKENS: Record<string, FieldIdentity> = {
+  'given-name': 'firstName', 'additional-name': 'middleName', 'family-name': 'lastName', email: 'email', 'e-mail': 'email',
+  tel: 'phone', 'tel-national': 'phone', 'postal-code': 'postalCode', 'address-line1': 'addressLine1', 'address-line2': 'addressLine2',
+  'address-level2': 'city', 'address-level1': 'state', 'country-name': 'country',
+};
+
+function declaredIdentity(field: Pick<CompanyField, 'hints' | 'kind'>): FieldIdentity | null {
+  if (field.kind === 'email') return 'email';
+  if (field.kind === 'tel') return 'phone';
+  for (const token of field.hints.toLowerCase().split(/\s+/)) {
+    const identity = DECLARED_TOKENS[token];
+    if (identity) return identity;
+  }
+  return null;
+}
+
 function looksLikeSentence(label: string): boolean {
   return /\?\s*$/.test(label) || label.length > 70;
 }
@@ -135,6 +153,8 @@ export function identifyField(field: Pick<CompanyField, 'label' | 'hints' | 'sec
     for (const [pattern, identity] of EXPERIENCE_FIELDS) if (pattern.test(label)) return identity;
   }
   if (NOT_A_PROFILE_FIELD.test(label)) return null;
+  const declared = declaredIdentity(field);
+  if (declared) return declared;
   const sentence = looksLikeSentence(label);
   for (const text of [label, hints]) {
     if (!text) continue;
@@ -304,7 +324,7 @@ function platformName(job: FieldContext['job']): string {
   return job.platform === 'linkedin' ? 'LinkedIn' : 'Naukri';
 }
 
-function fillTemplate(template: string, job: FieldContext['job']): string {
+export function fillTemplate(template: string, job: FieldContext['job']): string {
   return template.replace(/\{company\}/gi, job.company).replace(/\{title\}/gi, job.title).trim();
 }
 
