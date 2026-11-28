@@ -206,6 +206,39 @@ describe('searchable dropdowns (React Select): a choice must be picked, typing i
   }, 10_000); // waits for a list twice (after typing, after ArrowDown)
 });
 
+describe('Zoho Recruit style form (labels in a column, plain-text errors, image captcha)', () => {
+  const ZOHO = `<form>
+    <div class="row"><div class="col-label">First Name *</div><div class="col-input"><input name="rec-form_590244000000063542" value="PRIYANSHU"></div></div>
+    <div class="row"><div class="col-label">Industry *</div><div class="col-input"><input name="rec-form_590244000000063570"><span>Industry cannot be empty.</span></div></div>
+    <div class="row"><div class="col-label">Email *</div><div class="col-input"><input type="email" name="rec-form_590244000000063544" value="bobby"><span>Please enter a valid Email.</span></div></div>
+    <div class="row"><div class="col-label">Type below image text</div><div class="col-input"><img alt=""><input name="rec-form_9"></div></div>
+    <div class="row"><div class="col-input"><span class="dd">Please select an option</span></div></div>
+    <button type="submit">Submit application</button></form>`;
+
+  it('reads each question from the text before its box', () => {
+    document.body.innerHTML = ZOHO;
+    const page = readCompanyForm(document, 'https://cloudlims.zohorecruit.com/jobs/Careers/1');
+    expect(page.fields.map((item) => item.label)).toEqual(['First Name', 'Industry', 'Email']);
+  });
+
+  it('sees the plain-text error messages, but not a dropdown placeholder', () => {
+    document.body.innerHTML = ZOHO;
+    const page = readCompanyForm(document, 'https://cloudlims.zohorecruit.com/jobs/Careers/1');
+    expect(page.errors).toEqual(expect.arrayContaining(['Industry cannot be empty.', 'Please enter a valid Email.']));
+    expect(page.errors.join(' ')).not.toContain('Please select an option');
+  });
+
+  it('an image captcha box is a captcha for you - never a question - and counts as solved once typed into', () => {
+    document.body.innerHTML = ZOHO;
+    let page = readCompanyForm(document, 'https://cloudlims.zohorecruit.com/jobs/Careers/1');
+    expect(page.fields.some((item) => /image text/i.test(item.label))).toBe(false);
+    expect(page).toMatchObject({ captcha: true, captchaSolved: false });
+    (document.querySelector('input[name="rec-form_9"]') as HTMLInputElement).value = 'x7Kq2';
+    page = readCompanyForm(document, 'https://cloudlims.zohorecruit.com/jobs/Careers/1');
+    expect(page.captchaSolved).toBe(true);
+  });
+});
+
 describe('after Submit', () => {
   it('a confirmation written in a paragraph (not a heading) counts as success', () => {
     document.body.innerHTML = '<div class="content"><p>Thank you for applying! Our team will review your profile.</p></div>';
