@@ -80,19 +80,87 @@ async function fromJobApi(): Promise<string> {
  * Used when a company-site job is first read (5-enrichJobs) and before clicking "Apply on company site".
  */
 export async function readJobApiCompanyLink(jobId: string): Promise<string> {
-  if (!/^\d+$/.test(jobId)) return '';
+  return (await askJobApi(jobId)).url;
+}
+
+/** Naukri's job data for one job: the company link (or '') and what Naukri answered, for the evidence report. */
+async function askJobApi(jobId: string): Promise<{ url: string; answer: string }> {
+  if (!/^\d+$/.test(jobId)) return { url: '', answer: `no job id in the page address ("${jobId}")` };
   try {
     const response = await fetch(JOB_API_URL(jobId), { credentials: 'include', headers: JOB_API_HEADERS });
     if (!response.ok) {
       console.log('[acp] job API answered', response.status);
-      return '';
+      return { url: '', answer: `HTTP ${response.status}: ${(await response.text()).slice(0, 300)}` };
     }
     const data = await response.json() as { jobDetails?: unknown };
-    return linkInJobData(data.jobDetails ?? data);
+    const urls = urlsInData(data).slice(0, 40).map(([path, url]) => `  ${path} = ${url}`);
+    return { url: linkInJobData(data.jobDetails ?? data), answer: `HTTP ${response.status}; top-level keys: ${Object.keys(data).join(', ')}\nweb addresses in it:\n${urls.join('\n') || '  (none)'}` };
   } catch (error) {
     console.log('[acp] job API failed', error);
-    return '';
+    return { url: '', answer: `request failed: ${String(error).slice(0, 200)}` };
   }
+}
+
+/** Every "key.path = https://..." inside Naukri's job data, so a new key name for the company link shows up. */
+function urlsInData(value: unknown, path = '', depth = 0): Array<[string, string]> {
+  if (depth > 6 || !value || typeof value !== 'object') return [];
+  return Object.entries(value as Record<string, unknown>).flatMap(([key, inner]) => {
+    const here = path ? `${path}.${key}` : key;
+    if (typeof inner === 'string') return /^https?:\/\//i.test(inner) && !/naukimg\.com/i.test(inner) ? [[here, inner.slice(0, 300)] as [string, string]] : [];
+    return urlsInData(inner, here, depth + 1);
+  });
+}
+
+const EVIDENCE_TEXT_CHARS = 3_000;
+const EVIDENCE_HTML_CHARS = 15_000;
+const EVIDENCE_SCRIPT_HINT = /window\.open|location(\.href)?\s*=|location\.(assign|replace)|redirect|applyurl|companyurl|showacp/i;
+
+/**
+ * Everything on the showAcp page that could hold the company link, as plain text: visible text, links and
+ * buttons, the body without scripts and styles, script lines about redirects, and Naukri's job data.
+ * Read by a person or an AI assistant to add the right place to ACP_LINK_KEYS / ACP_LINK_TEXT.
+ */
+async function describeAcpPage(): Promise<string> {
+  const controls = Array.from(document.querySelectorAll<HTMLElement>('a[href], button, [role="button"], [onclick], [data-url], [data-href], form, iframe'))
+    .slice(0, 120)
+    .map((element) => {
+      const where = element.getAttribute('href') || element.getAttribute('action') || element.getAttribute('src') || element.getAttribute('data-url')
+        || element.getAttribute('data-href') || element.getAttribute('onclick') || '';
+      return `  <${element.tagName.toLowerCase()}${element.id ? `#${element.id}` : ''}> "${cleanText(element.textContent).slice(0, 60)}" ${where.slice(0, 200)}`;
+    });
+  const body = document.body?.cloneNode(true) as HTMLElement | undefined;
+  body?.querySelectorAll('script, style, svg, noscript, link').forEach((element) => element.remove());
+  const scriptHints = Array.from(document.scripts).flatMap((script) => {
+    const code = script.textContent ?? '';
+    const hits: string[] = [];
+    for (const match of code.matchAll(new RegExp(EVIDENCE_SCRIPT_HINT.source, 'gi'))) {
+      hits.push(`  ${code.slice(Math.max(0, match.index - 120), match.index + 200).replace(/\s+/g, ' ')}`);
+      if (hits.length >= 3) break;
+    }
+    return script.src ? [`  <script src="${script.src}">`, ...hits] : hits;
+  }).slice(0, 40);
+  const jobApi = await askJobApi(new URL(location.href).searchParams.get('file') ?? '');
+  return [
+    `Page: ${location.href}`,
+    `Title: ${document.title}`,
+    `Address Naukri tried to open (blocked tab): ${notedAddress() || '(none)'}`,
+    `Content type: ${document.contentType}`,
+    '',
+    "Naukri's job data (/jobapi/v4/job):",
+    jobApi.answer,
+    '',
+    `Visible text (first ${EVIDENCE_TEXT_CHARS} characters):`,
+    cleanText(document.body?.innerText).slice(0, EVIDENCE_TEXT_CHARS) || '(empty)',
+    '',
+    `Links, buttons, forms, frames (${controls.length}):`,
+    ...controls,
+    '',
+    'Scripts that mention a redirect / apply address:',
+    ...(scriptHints.length ? scriptHints : ['  (none)']),
+    '',
+    `Body HTML without scripts and styles (first ${EVIDENCE_HTML_CHARS} characters):`,
+    (body?.innerHTML ?? '').replace(/\s+/g, ' ').slice(0, EVIDENCE_HTML_CHARS),
+  ].join('\n');
 }
 
 function usable(href: string | null | undefined): string {
@@ -156,6 +224,8 @@ export async function readAcpCompanyLink(): Promise<{ url: string; from: string 
     console.log('[acp] no company link on the page - asking Naukri\'s job data', error);
     const fromApi = await fromJobApi();
     if (fromApi) return { url: fromApi, from: "Naukri's job data" };
-    throw makeError('SELECTOR_MISSING', 'Naukri\'s "apply on company site" page shows no company link ApplyPilot can read - see More > Debug > Snapshots', 'acpCompanyLink');
+    const failure = makeError('SELECTOR_MISSING', 'Naukri\'s "apply on company site" page shows no company link ApplyPilot can read - Debug > "Copy company-site report"', 'acpCompanyLink');
+    failure.evidence = await describeAcpPage();
+    throw failure;
   }
 }

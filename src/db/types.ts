@@ -235,6 +235,7 @@ export interface Job {
   qa?: QaItem[];
   pendingQuestion?: { question: string; inputType: string; options: string[] };
   applyStartedRunId?: number; // set just before clicking Apply, so a resumed run knows it clicked
+  companyTriedRunId?: number; // company-site step already tried this job in this run (a resumed run skips it)
   companySubmitRunId?: number; // company site: set just before a click that may submit; cleared once the outcome is known
   lastDryRunId?: number;      // dry-run already "applied" this job in this run
   autoRetryDate?: string;     // 'YYYY-MM-DD' a needs_review job was automatically retried
@@ -329,6 +330,7 @@ export interface DebugSnapshot {
   selectorKey: string;
   title: string;
   html: string;
+  evidence?: string; // readable summary of the page (links, text, Naukri's job data) - see readAcpPage.ts
 }
 
 export interface AiCall {

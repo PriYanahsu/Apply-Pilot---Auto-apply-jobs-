@@ -16,6 +16,7 @@ export interface PageSnapshot {
   url: string;
   title: string;
   html: string;
+  evidence?: string;
 }
 
 export interface CommandError {

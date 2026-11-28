@@ -512,7 +512,8 @@ export async function applyCompanySites(runId: number): Promise<void> {
   const today = todayDateString();
   const review = (await db.jobs.where('status').equals('needs_review').toArray()).filter((job) => job.companySite && job.autoRetryDate !== today);
   const parked = await db.jobs.where('status').equals('external').toArray();
-  const jobs = [...parked, ...review].filter((job) => job.lastDryRunId !== runId).sort(compareForQueue);
+  // A run resumed after Chrome restarted its background must not go through the same jobs again.
+  const jobs = [...parked, ...review].filter((job) => job.lastDryRunId !== runId && job.companyTriedRunId !== runId).sort(compareForQueue);
   const budget = settings.externalApply.maxPerRun;
   const tiers = jobs.reduce<Record<string, number>>((counts, job) => {
     const tier = job.companyUrl ? classifyHost(job.companyUrl).tier : 'link not read yet';
@@ -537,6 +538,7 @@ export async function applyCompanySites(runId: number): Promise<void> {
       continue;
     }
     let outcome: ApplyOutcome = 'external';
+    await updateJob(job.jobId, { companyTriedRunId: runId });
     try {
       outcome = await applyOne(runId, job, settings, profile, memory);
     } catch (error) {

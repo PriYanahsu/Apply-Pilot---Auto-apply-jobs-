@@ -1,13 +1,14 @@
 /**
  * FILE: tabs/DebugTab.tsx
- * WHAT: Dry-run / debug-mode toggles, one button per pipeline step (rule D4), "Copy debug report" (D8),
+ * WHAT: Dry-run / debug-mode toggles, one button per pipeline step (rule D4), "Copy debug report" (D8) and
+ *       "Copy company-site report",
  *       plus the logs viewer, failure snapshots and Gemini calls.
  * CALLED BY: sidepanel/App.tsx
  */
 import { useLiveQuery } from 'dexie-react-hooks';
 import { useState } from 'react';
 import { getSettings, saveSettings } from '../../../db/database';
-import { buildDebugReport } from '../../../db/exportImport';
+import { buildCompanySiteReport, buildDebugReport } from '../../../db/exportImport';
 import type { StepName } from '../../../db/types';
 import { sendToBackground, type PanelCommand } from '../../../shared/messages';
 import { PLATFORM_NAMES, platformLimits, savePlatformLimits } from '../platform';
@@ -45,11 +46,19 @@ export default function DebugTab() {
     setMessage({ text: 'Debug report copied. Paste it to your AI assistant.', kind: 'success' });
   }
 
+  async function copyCompanyReport() {
+    await navigator.clipboard.writeText(await buildCompanySiteReport());
+    setMessage({ text: 'Company-site report copied. Paste it to your AI assistant.', kind: 'success' });
+  }
+
   if (!settings) return <p className="py-6 text-center text-xs text-slate-500">Loading…</p>;
   return (
     <div>
       <Section title="Something wrong?" description="Copy a report (no API key, no resume) and paste it to your AI assistant.">
-        <Button kind="primary" icon="copy" onClick={copyReport}>Copy debug report</Button>
+        <div className="flex flex-wrap gap-1.5">
+          <Button kind="primary" icon="copy" onClick={copyReport}>Copy debug report</Button>
+          <Button icon="copy" onClick={copyCompanyReport} title="Why company-site jobs were not applied: reasons, log and what the pages showed">Copy company-site report</Button>
+        </div>
       </Section>
       <Section title="Modes">
         <Toggle checked={platformLimits(settings).dryRun} onChange={(dryRun) => savePlatformLimits(settings, { dryRun })} label={`Test mode (${PLATFORM_NAMES[settings.platform]})`} description={`Do everything on ${PLATFORM_NAMES[settings.platform]} except the final Apply / Submit click (logs "WOULD APPLY").`} />

@@ -1,7 +1,7 @@
 /**
  * FILE: db/exportImport.ts
  * WHAT: Export all data to JSON, import it back, export jobs as CSV, clear everything,
- *       and build the "Copy debug report" markdown (rule D8 - never includes the API key).
+ *       and build the "Copy debug report" and "Copy company-site report" markdown (rule D8 - never includes the API key).
  * CALLED BY: sidepanel tabs DataTab.tsx and DebugTab.tsx
  */
 import { z } from 'zod';
@@ -111,5 +111,45 @@ export async function buildDebugReport(platform: Platform): Promise<string> {
     '## Recent failures / needs review', '```json',
     JSON.stringify(failures.map((job) => ({ jobId: job.jobId, title: job.title, status: job.status, error: job.error, pendingQuestion: job.pendingQuestion })), null, 2), '```',
     '## Company sites by website (all platforms)', '```json', JSON.stringify(companySites, null, 2), '```',
+  ].join('\n');
+}
+
+const COMPANY_REPORT_LOG_LINES = 120;
+const COMPANY_REPORT_SNAPSHOTS = 3;
+const COMPANY_LOG_STEPS = new Set(['company-apply', '8-link-form', 'pipeline']);
+
+/**
+ * Everything needed to see why company-site jobs are not applied, in one paste: settings, company-site jobs grouped
+ * by the reason they stopped, the company-site log, and what the last failing Naukri / company pages showed.
+ */
+export async function buildCompanySiteReport(): Promise<string> {
+  const { externalApply } = await getSettings();
+  const jobs = (await db.jobs.toArray()).filter((job) => job.companySite);
+  const byStatus = jobs.reduce<Record<string, number>>((counts, job) => ({ ...counts, [job.status]: (counts[job.status] ?? 0) + 1 }), {});
+  const reasons = jobs.reduce<Record<string, { count: number; example: string }>>((groups, job) => {
+    // The same reason for different jobs differs only in numbers and web addresses.
+    const reason = (job.error ?? '(no reason stored)').replace(/https?:\/\/\S+/g, '<url>').replace(/\d{6,}/g, '<id>');
+    groups[reason] = { count: (groups[reason]?.count ?? 0) + 1, example: groups[reason]?.example ?? job.jobId };
+    return groups;
+  }, {});
+  const logs = (await db.logs.orderBy('id').reverse().limit(COMPANY_REPORT_LOG_LINES * 5).toArray())
+    .filter((row) => COMPANY_LOG_STEPS.has(row.step)).slice(0, COMPANY_REPORT_LOG_LINES).reverse()
+    .map((row) => `[${row.ts.slice(11, 19)}] [${row.step}] ${row.level === 'info' ? '' : row.level.toUpperCase() + ' '}${row.message}${row.jobId ? ` (jobId=${row.jobId})` : ''}`);
+  const snapshots = (await db.debugSnapshots.orderBy('id').reverse().limit(200).toArray())
+    .filter((snapshot) => snapshot.evidence || snapshot.step === 'company-apply').slice(0, COMPANY_REPORT_SNAPSHOTS);
+  return [
+    '# ApplyPilot company-site report',
+    `Generated: ${new Date().toISOString()}`,
+    '## Company-site settings', '```json', JSON.stringify(externalApply, null, 2), '```',
+    `## Company-site jobs: ${jobs.length}`, '```json', JSON.stringify(byStatus, null, 2), '```',
+    '## Why they stopped (most common first)', '```',
+    ...Object.entries(reasons).sort((a, b) => b[1].count - a[1].count).map(([reason, { count, example }]) => `${count} x ${reason} (e.g. job ${example})`),
+    '```',
+    `## Last ${logs.length} company-site log lines`, '```', ...logs, '```',
+    `## What the last ${snapshots.length} failing pages showed`,
+    ...(snapshots.length ? snapshots.flatMap((snapshot) => [
+      `### ${snapshot.selectorKey} - job ${snapshot.jobId ?? '?'} - ${snapshot.ts}`,
+      '```', snapshot.evidence ?? `Page: ${snapshot.url}\nTitle: ${snapshot.title}\n(no page summary recorded - HTML start below)\n${snapshot.html.slice(0, 8_000)}`, '```',
+    ]) : ['(none yet - run "Company sites" once, then copy again)']),
   ].join('\n');
 }

@@ -35,6 +35,25 @@ describe("Naukri's apply-on-company-site page", () => {
   }, 10_000);
 });
 
+describe('when no company link is found', () => {
+  it('the error carries what the page showed and what Naukri\'s job data answered', async () => {
+    window.history.replaceState({}, '', '/myapply/showAcp?jquery=1&file=261126503112');
+    forgetOpenedAddress();
+    document.body.innerHTML = `${NAUKRI_CHROME}<p>Redirecting you to the company website</p><button id="go">Proceed</button><script>var x = {"companyRedirect":"https://careers.acme.com/7"};</script>`;
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ jobDetails: { title: 'x', staticUrl: 'https://example.org/brochure' } }), { status: 200 })));
+    const failure = await readAcpCompanyLink().catch((error: { evidence?: string }) => error);
+    vi.unstubAllGlobals();
+    expect(failure).toMatchObject({ code: 'SELECTOR_MISSING' });
+    const evidence = (failure as { evidence: string }).evidence;
+    expect(evidence).toContain('/myapply/showAcp?jquery=1&file=261126503112');
+    expect(evidence).toContain('Redirecting you to the company website');
+    expect(evidence).toContain('<button#go> "Proceed"');
+    expect(evidence).toContain('jobDetails.staticUrl = https://example.org/brochure');
+    expect(evidence).toContain('companyRedirect');
+    expect(evidence).not.toContain('<script>');
+  }, 10_000);
+});
+
 describe("Naukri's menu on that page", () => {
   it('never takes Naukri\'s own menu links (AmbitionBox "Salaries", "Companies") for the company', async () => {
     document.body.innerHTML = `<div class="nI-gNb-header"><a href="https://www.ambitionbox.com/salaries?utm_source=naukri&utm_medium=desktop&utm_campaign=gnb">Company salaries</a>

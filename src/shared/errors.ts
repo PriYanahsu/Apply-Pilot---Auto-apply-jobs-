@@ -10,7 +10,8 @@ export type AppErrorCode =
   | 'STOP_REQUESTED' | 'PAUSE_REQUESTED' | 'DAILY_LIMIT' | 'TOO_MANY_SELECTOR_FAILURES' | 'SETUP_MISSING'
   | 'GEMINI_QUOTA' | 'GEMINI_INVALID' | 'GEMINI_HTTP' | 'GEMINI_NO_KEY';
 
-export type CodedError = Error & { code: AppErrorCode; selectorKey?: string };
+// evidence: what the page showed, for Debug > "Copy company-site report" (plain text, no secrets).
+export type CodedError = Error & { code: AppErrorCode; selectorKey?: string; evidence?: string };
 
 export function makeError(code: AppErrorCode, message: string, selectorKey?: string): CodedError {
   const error = new Error(message) as CodedError;

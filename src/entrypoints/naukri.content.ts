@@ -44,7 +44,7 @@ async function handleCommand(command: ContentCommand): Promise<CommandResult<unk
         code: codedError.code ?? 'UNKNOWN',
         message: codedError.message ?? String(error),
         selectorKey: codedError.selectorKey,
-        snapshot: takeSnapshot(),
+        snapshot: { ...takeSnapshot(), ...(codedError.evidence ? { evidence: codedError.evidence } : {}) },
       },
     };
   }
