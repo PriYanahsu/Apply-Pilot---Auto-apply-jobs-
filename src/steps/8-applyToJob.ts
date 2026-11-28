@@ -85,7 +85,7 @@ async function clickApplyAndFinish(runId: number, job: Job, settings: Settings, 
     // page - that page change is what interrupted us. Look there first, before reloading anything.
     const { pageNow, confirmation } = await waitForConfirmationPage(job.jobId);
     if (confirmation?.result === 'applied') return markApplied(job.jobId, job.qa ?? [], `confirmed by Naukri (code ${confirmation.code}) after the last answer`);
-    if (confirmation?.result === 'rejected') return markRejectedByNaukri(job.jobId, confirmation.code, pageNow);
+    if (confirmation?.result === 'rejected') return markRejectedByNaukri(job.jobId, confirmation.code, pageNow, true); // the page changed after the last screening answer
     await log('8-apply', `The page is now: ${pageNow}`, { jobId: job.jobId, level: 'warn' });
     if (await isAppliedOnNaukri(job.jobId, job.url)) return markApplied(job.jobId, job.qa ?? [], 'confirmed on Naukri after a page change');
     throw error;
@@ -122,23 +122,43 @@ async function clickAndHandleResult(job: Job, settings: Settings, profile: Candi
   // Naukri's own confirmation page (code 200) is proof. Anything else: reload the job page and ask Naukri.
   const { pageNow, confirmation } = await waitForConfirmationPage(job.jobId);
   if (confirmation?.result === 'applied') return markApplied(job.jobId, qa, `confirmed by Naukri (code ${confirmation.code})`);
-  if (confirmation?.result === 'rejected') return markRejectedByNaukri(job.jobId, confirmation.code, pageNow);
+  if (confirmation?.result === 'rejected') return markRejectedByNaukri(job.jobId, confirmation.code, pageNow, result.result === 'chatbot');
   return confirmAppliedOnNaukri(job.jobId, job.url, qa);
 }
 
+// Applications Naukri refused in a row WITHOUT any screening question: that is Naukri refusing your account for now
+// (its limit / bot check, e.g. code 403009 on every job), not the job. Applying on would only look worse to Naukri.
+const REFUSALS_IN_A_ROW_TO_STOP = 2;
+let refusedInARow: string[] = [];
+
 /**
  * Naukri received the application and REFUSED it (its confirmation page shows a code other than 200,
- * e.g. 406 = not acceptable). Clicking worked; usually a screening answer or the recruiter's criteria did not match.
- * Marked failed with a clear reason and NOT retried automatically.
+ * e.g. 406 = not acceptable). After screening questions: usually an answer or the recruiter's criteria did not
+ * match - marked failed, NOT retried. Without questions, twice in a row: Naukri refuses every apply for now - the run
+ * stops Naukri applying for today (DAILY_LIMIT) and those jobs go back to the queue for another day.
  */
-async function markRejectedByNaukri(jobId: string, code: number, pageUrl: string): Promise<ApplyOutcome> {
+async function markRejectedByNaukri(jobId: string, code: number, pageUrl: string, hadQuestions: boolean): Promise<ApplyOutcome> {
+  await log('8-apply', `REFUSED by Naukri (code ${code}): ${pageUrl}`, { jobId, level: 'warn' });
+  if (!hadQuestions) {
+    refusedInARow.push(jobId);
+    if (refusedInARow.length >= REFUSALS_IN_A_ROW_TO_STOP) {
+      const refused = refusedInARow;
+      refusedInARow = [];
+      for (const id of refused) await updateJob(id, { status: 'queued', error: `Naukri refused applying (code ${code}) - tried again on another day` });
+      await saveSettings({ naukriLimitHitDate: todayDateString() });
+      throw makeError('DAILY_LIMIT', `Naukri refused ${refused.length} applications in a row without any screening question (code ${code}) - it is not accepting applies from your account right now. Naukri applying stops for today; those jobs stay queued.`);
+    }
+    await updateJob(jobId, { status: 'failed', error: `Naukri refused this application (code ${code}) without any screening question - if the next one is refused too, Naukri applying stops for today.` });
+    return 'failed';
+  }
+  refusedInARow = [];
   const reason = `Naukri refused this application (code ${code}). Usually a screening answer was not accepted or the recruiter's criteria did not match. Check Debug > Snapshots ("chatbot before answering") and the Q/A lines in the log.`;
   await updateJob(jobId, { status: 'failed', error: reason });
-  await log('8-apply', `REFUSED by Naukri (code ${code}): ${pageUrl}`, { jobId, level: 'warn' });
   return 'failed';
 }
 
 async function markApplied(jobId: string, qa: Job['qa'], how: string): Promise<ApplyOutcome> {
+  refusedInARow = [];
   await updateJob(jobId, { status: 'applied', appliedAt: new Date().toISOString(), qa, error: undefined, pendingQuestion: undefined });
   await log('8-apply', `APPLIED - ${how}`, { jobId });
   return 'applied';

@@ -105,7 +105,26 @@ export function labelFor(control: HTMLElement): string {
   if (wrappingText) return wrappingText;
   const nearby = wrapperLabel(control);
   if (nearby) return nearby;
+  const before = textBefore(control);
+  if (before) return before;
   return cleanText((control as HTMLInputElement).placeholder) || cleanText(control.getAttribute('title')) || cleanText(control.getAttribute('name'));
+}
+
+/**
+ * The question written just before a box when nothing names it (Zoho Recruit: "First Name *" in the column left of the
+ * box): the nearest earlier sibling of the box or of one of its 3 wrappers that holds text and no other control.
+ */
+function textBefore(control: HTMLElement): string {
+  let node: Element | null = control;
+  for (let depth = 0; node && depth < 4; depth += 1) {
+    for (let sibling = node.previousElementSibling; sibling; sibling = sibling.previousElementSibling) {
+      if (sibling.querySelector('input, select, textarea, [role="combobox"], [role="listbox"]')) break;
+      const text = cleanText(sibling.textContent);
+      if (text && text.length <= 120 && !/^[*:]$/.test(text)) return text;
+    }
+    node = node.parentElement;
+  }
+  return '';
 }
 
 /** "How did you hear about us? Select One Required" (Workday's aria-label on a dropdown) -> the question. */
@@ -136,14 +155,26 @@ function errorFor(control: HTMLElement): string {
 const FORM_ALERT = '[role="alert"], [aria-live="assertive"], [class*="error-summary" i], [class*="errorSummary" i], [class*="form-error" i], [class*="formError" i], [class*="alert-danger" i], [class*="error-banner" i], [class*="errorBanner" i], [data-automation-id="errorBanner"]';
 const FIELD_BLOCK = 'fieldset, .field, .form-group, .application-field, [class*="field"], [data-automation-id^="formField"]';
 
+// Wording that only a validation message uses (never a hint shown before Submit): "Industry cannot be empty.",
+// "Please enter a valid Email.", "This field is required". Not "Please select...": dropdowns show that as a placeholder.
+const VALIDATION_TEXT = /\b(cannot|can't|can not|must not) be (empty|blank|left blank)\b|\bthis field is required\b|\bis required\.?$|^required\.?$|\bplease enter a valid\b|\bis (not valid|invalid)\b/i;
+
 /** "Please fix the errors below" / "There was a problem submitting": a message for the whole form, not one box. */
 function formAlerts(doc: Document): string[] {
   const texts = deepQueryAll<HTMLElement>(doc, FORM_ALERT)
     .filter((element) => isVisible(element) && !element.closest(FIELD_BLOCK) && !/cookie/i.test(element.textContent ?? ''))
     .map((element) => cleanText(element.textContent))
     .filter((text) => text.length >= 3 && text.length <= 300);
-  return Array.from(new Set(texts));
+  // Sites that write messages as plain text next to the box (Zoho Recruit): any small visible text in that wording.
+  const written = deepQueryAll<HTMLElement>(doc, 'span, div, p, small, label, li, em, strong')
+    .filter((element) => element.childElementCount === 0 && isVisible(element))
+    .map((element) => cleanText(element.textContent))
+    .filter((text) => text.length >= 5 && text.length <= 160 && VALIDATION_TEXT.test(text));
+  return Array.from(new Set([...texts, ...written]));
 }
+
+// A text box that asks you to type what an image shows: a captcha - never filled by ApplyPilot, handed to you.
+const IMAGE_CAPTCHA_BOX = /captcha|type (the )?(text |characters |code )?(below|above|shown|from the image|in the image)|(below|above) image text|enter (the )?(characters|text|code|letters) (shown|you see|in the image|from the image|above|below)|verification image/i;
 
 function parentAcrossShadow(element: Element): Element | null {
   if (element.parentElement) return element.parentElement;
@@ -398,7 +429,9 @@ export function formRoot(doc: Document): HTMLElement {
 export function readCompanyForm(doc: Document = document, href: string = doc.URL ?? ''): CompanyForm {
   const adapter = adapterFor(href);
   const root = formRoot(doc);
-  const fields = readFields(root);
+  const allFields = readFields(root);
+  const captchaBoxes = allFields.filter((field) => IMAGE_CAPTCHA_BOX.test(`${field.label} ${field.placeholder} ${field.hints}`));
+  const fields = allFields.filter((field) => !captchaBoxes.includes(field));
   const primary = findPrimaryControl(doc, root, adapter);
   const addButtons = readAddButtons(root, fields);
   const { page, blocked, successText, pageText } = classifyPage({ doc, href, fields, hasPrimary: primary !== null, adapter });
@@ -414,8 +447,9 @@ export function readCompanyForm(doc: Document = document, href: string = doc.URL
     primaryButton: isForm ? primary?.action ?? null : null,
     addButtons: isForm ? addButtons : [],
     errors: isForm ? [...visibleFields.map((field) => field.error).filter(Boolean), ...formAlerts(doc)] : [],
-    captcha: visibleCaptcha(doc),
-    captchaSolved: captchaSolved(doc),
+    captcha: visibleCaptcha(doc) || captchaBoxes.length > 0,
+    // An image captcha counts as solved once you typed into its box.
+    captchaSolved: captchaSolved(doc) || (captchaBoxes.length > 0 && captchaBoxes.every((box) => box.value.length > 0)),
     successText,
     pageText,
     // Labels, not values: filling a page must not look like "the page moved on".
