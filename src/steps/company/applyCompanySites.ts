@@ -24,7 +24,7 @@ import { getWorkerTabId, getWorkerTabUrl, navigateWorkerTab, sendToContent } fro
 import { errorCode, errorMessage } from '../../shared/errors';
 import { log } from '../../shared/log';
 import {
-  acpLinkSchema, applyClickSchema, clickedSchema, companyFormSchema, jobDetailSchema, linkedInJobDetailSchema, openedAddressSchema, primaryClickSchema,
+  acpLinkSchema, applyClickSchema, clickedSchema, companyFormSchema, jobDetailSchema, linkedInJobDetailSchema, openedAddressSchema, pageDescriptionSchema, primaryClickSchema,
   type CompanyForm,
 } from '../../shared/messages';
 import { randomBetween, sleep } from '../../shared/sleep';
@@ -47,6 +47,7 @@ const SHORT_DESCRIPTION_CHARS = 300;
 /** What this run learned about sites: one sign-in wall is enough to stop opening that site again today. */
 interface RunMemory {
   signInHosts: Set<string>;
+  notAllowedHosts: Set<string>; // company sites skipped because "Allow company websites" is not granted yet
 }
 
 function context(job: Job) {
@@ -263,6 +264,47 @@ async function closeTabs(tabIds: Set<number>, url: string): Promise<string> {
   return url;
 }
 
+/** Chrome only lets YOU grant "Allow company websites" (one click in Setup): say so once per run, not in the log only. */
+async function askToAllowSites(hosts: Set<string>): Promise<void> {
+  const names = [...hosts].slice(0, 3).join(', ');
+  await log('company-apply', `${hosts.size} company site(s) skipped because "Allow company websites" is not granted: ${[...hosts].join(', ')}. Setup > Company-site applications > "Allow company websites" (one click).`, { level: 'warn' });
+  try {
+    await chrome.notifications.create({
+      type: 'basic', iconUrl: chrome.runtime.getURL('/icon/128.png'), title: 'ApplyPilot: allow company websites',
+      message: `${hosts.size} job(s) on ${names}${hosts.size > 3 ? '...' : ''} were skipped. Open ApplyPilot > Setup > "Allow company websites" once.`,
+    });
+  } catch (error) {
+    console.log('[company] notification failed', error);
+  }
+}
+
+/** What the company page shows when an application stops there - for Debug > "Copy company-site report". */
+async function recordPage(client: CompanyClient, job: Job, why: string): Promise<void> {
+  try {
+    const { text } = await client.send({ type: 'CO_DESCRIBE_PAGE' }, pageDescriptionSchema, job.jobId);
+    await db.debugSnapshots.add({
+      ts: new Date().toISOString(), jobId: job.jobId, step: 'company-apply', url: await getWorkerTabUrl(), selectorKey: 'companyPage',
+      title: `${job.title} @ ${job.company}`, html: '', evidence: `Why it stopped: ${why}\n\n${text}`,
+    });
+  } catch (error) {
+    console.log('[company] could not record the page', error);
+  }
+}
+
+/** After Submit the confirmation can take a few seconds (or come in place of the form): look again before deciding. */
+async function confirmationAfterSubmit(client: CompanyClient, job: Job, form: CompanyForm): Promise<CompanyForm> {
+  let current = form;
+  for (let attempt = 0; attempt < 3 && current.page !== 'success'; attempt += 1) {
+    await sleep(NEW_PAGE_SETTLE_MS);
+    try {
+      current = await client.send({ type: 'CO_READ_FORM' }, companyFormSchema, job.jobId);
+    } catch (error) {
+      if (isRunLevelError(error)) throw error;
+    }
+  }
+  return current;
+}
+
 async function leaveForYou(job: Job, reason: string): Promise<ApplyOutcome> {
   await updateJob(job.jobId, { status: 'external', companySite: true, error: reason, pendingQuestion: undefined });
   await log('company-apply', `Left for you - ${reason}`, { jobId: job.jobId });
@@ -381,7 +423,13 @@ async function walkSite(runId: number, job: Job, settings: Settings, profile: Ca
       // A "thank you / applied" page before WE submitted is no proof of anything (or you applied there before).
       return leaveForYou(job, `${site} shows a "thank you / applied" page before ApplyPilot submitted anything - check this job by hand`);
     }
-    if (submitted) return markFailed(job, qa, `Clicked Submit on ${site} but the site showed no confirmation - check it by hand (Submit is never clicked twice)`);
+    if (submitted) {
+      form = await confirmationAfterSubmit(client, job, form);
+      if (form.page === 'success') return markApplied(job, qa, form, site);
+      const reason = `Clicked Submit on ${site} but the site showed no confirmation ApplyPilot recognises - the application MAY have been sent: check it on ${site} before applying again (Submit is never clicked twice)`;
+      await recordPage(client, job, reason);
+      return markFailed(job, qa, reason);
+    }
     if (site !== lastSite) {
       // Apply / Next can move to another site (careers.acme.com -> acme.wd3.myworkdayjobs.com): its rules apply too.
       const problem = await hostProblem(pageUrl, settings, memory);
@@ -411,13 +459,19 @@ async function walkSite(runId: number, job: Job, settings: Settings, profile: Ca
     // (Workday). It is never treated as a job page: clicking "Apply" there could submit, even in Test mode.
     const reviewPage = formPages > 0 && form.page !== 'form';
     if (!reviewPage && (form.page === 'job_description' || form.page === 'apply_choice')) {
-      if (applyClicks >= COMPANY_MAX_APPLY_CLICKS) return leaveForYou(job, `Clicked "Apply" ${applyClicks} times on ${site} but no application form opened`);
+      if (applyClicks >= COMPANY_MAX_APPLY_CLICKS) {
+        await recordPage(client, job, 'no application form after Apply');
+        return leaveForYou(job, `Clicked "Apply" ${applyClicks} times on ${site} but no application form opened`);
+      }
       await keepDescription(job, form);
       applyClicks += 1;
       form = await clickApplyAndFollow(client, job);
       continue;
     }
-    if (form.page !== 'form' && !reviewPage) return leaveForYou(job, `No application form found on ${site}`);
+    if (form.page !== 'form' && !reviewPage) {
+      await recordPage(client, job, 'no application form found');
+      return leaveForYou(job, `No application form found on ${site}`);
+    }
 
     formPages += 1;
     if (formPages > COMPANY_MAX_FORM_PAGES) break;
@@ -441,10 +495,20 @@ async function walkSite(runId: number, job: Job, settings: Settings, profile: Ca
       await log('company-apply', `WOULD APPLY: ${job.title} @ ${job.company} on ${site} (score ${job.finalScore}) - form filled, not submitted (Test mode)`, { jobId: job.jobId });
       return 'dry_run';
     }
-    if (click.action === 'none') return leaveForYou(job, reviewPage ? `No application form found on ${site}` : `Filled the form on ${site} but found no Next or Submit button under it`);
+    if (click.action === 'none') {
+      await recordPage(client, job, 'no Next / Submit button');
+      return leaveForYou(job, reviewPage ? `No application form found on ${site}` : `Filled the form on ${site} but found no Next or Submit button under it`);
+    }
     if (click.action === 'submit') submitted = true;
     const previous = form.signature;
-    const next = await readAfterClick(client, job, previous);
+    let next: CompanyForm | 'left_site';
+    try {
+      next = await readAfterClick(client, job, previous);
+    } catch (error) {
+      if (isRunLevelError(error) || click.action !== 'submit') throw error;
+      // Often the confirmation page on another site / a page ApplyPilot may not read: never treat it as "not sent".
+      return markFailed(job, qa, `Clicked Submit on ${site}, then the page changed to one ApplyPilot cannot read (${errorMessage(error).slice(0, 120)}) - the application MAY have been sent: check it on ${site} before applying again`);
+    }
     if (next === 'left_site') return markFailed(job, qa, `After ${click.action} the site went back to Naukri / LinkedIn - check this application by hand`);
     form = next;
     if (form.page !== 'form') continue;
@@ -452,6 +516,7 @@ async function walkSite(runId: number, job: Job, settings: Settings, profile: Ca
     if (problems.length > 0) {
       submitted = false; // the site refused the page, so nothing was sent: fixing it and pressing Submit again is safe
       if (fixTries >= COMPANY_FIX_TRIES) {
+        await recordPage(client, job, `site still refused the form: ${problems.join('; ')}`);
         return markNeedsReview(job, qa, { question: form.fields.find((field) => field.error)?.label ?? 'Form error', inputType: 'text', options: [], reason: `${site} still did not accept the form after ${fixTries} fixes: ${problems.join('; ')}` });
       }
       fixTries += 1;
@@ -461,7 +526,10 @@ async function walkSite(runId: number, job: Job, settings: Settings, profile: Ca
     }
     if (form.signature !== previous) fixTries = 0; // a new page gets its own tries
     else if (form.captcha && !form.captchaSolved) submitted = false; // the captcha only showed on Submit: nothing was sent yet
-    else if (!submitted) return markFailed(job, qa, `Clicked ${click.action} on ${site} but the form did not move on`);
+    else if (!submitted) {
+      await recordPage(client, job, `${click.action} did not move the form on`);
+      return markFailed(job, qa, `Clicked ${click.action} on ${site} but the form did not move on`);
+    }
   }
   return markFailed(job, qa, `The application had more than ${COMPANY_MAX_FORM_PAGES} pages`);
 }
@@ -562,7 +630,10 @@ async function applyOne(runId: number, job: Job, settings: Settings, profile: Ca
     await log('company-apply', `Skipped for today - already ${settings.externalApply.perHostDaily} applications on ${route.host} (Setup > per site per day)`, { jobId: job.jobId });
     return 'external';
   }
-  if (!(await hasSitePermission(url))) return leaveForYou(job, `ApplyPilot is not allowed on ${route.host} yet. Setup > Company-site applications > "Allow company websites".`);
+  if (!(await hasSitePermission(url))) {
+    memory.notAllowedHosts.add(route.host);
+    return leaveForYou(job, `ApplyPilot is not allowed on ${route.host} yet. Setup > Company-site applications > "Allow company websites".`);
+  }
 
   await updateJob(job.jobId, { applyStartedRunId: runId, companySite: true, companyHost: route.host, atsName: route.ats ?? 'generic', error: undefined });
   try {
@@ -618,7 +689,15 @@ export async function applyCompanySites(runId: number): Promise<void> {
   await log('company-apply', `In-platform queue is empty. ${jobs.length} company-site jobs (${Object.entries(tiers).map(([tier, count]) => `${count} ${tier}`).join(', ') || 'none'}). Applying to up to ${budget}.`);
 
   if (jobs.length > 0) await allowJobSitePopups();
-  const memory: RunMemory = { signInHosts: new Set() };
+  const memory: RunMemory = { signInHosts: new Set(), notAllowedHosts: new Set() };
+  try {
+    await applyEach(runId, jobs, settings, profile, memory, budget);
+  } finally {
+    if (memory.notAllowedHosts.size > 0) await askToAllowSites(memory.notAllowedHosts);
+  }
+}
+
+async function applyEach(runId: number, jobs: Job[], settings: Settings, profile: CandidateProfile, memory: RunMemory, budget: number): Promise<void> {
   let started = 0;
   for (const job of jobs) {
     await checkpoint(runId);

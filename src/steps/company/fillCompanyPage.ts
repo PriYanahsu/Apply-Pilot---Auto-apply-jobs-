@@ -127,11 +127,13 @@ async function upload(field: CompanyField, fileName: string, dataUrl: string, wh
  * Resume and cover-letter FILE boxes. Which is which: the label, the section ("Resume/CV", "Cover Letter") or the
  * HTML names - and a file box named neither ("Attach", "Upload file") is the resume when it is the first one.
  */
-async function fillFile(field: CompanyField, ctx: PageContext, firstPlainFile: boolean): Promise<UnansweredQuestion | 'uploaded' | null> {
+async function fillFile(field: CompanyField, ctx: PageContext, firstPlainFile: boolean, resumeDone: boolean): Promise<UnansweredQuestion | 'uploaded' | null> {
   if (field.value.length > 0 && field.error === '') return null;
   const describe = `${field.label} ${field.section} ${field.hints}`;
   const isCoverLetter = COVER_LETTER_LABEL.test(describe);
   const isResume = !isCoverLetter && (RESUME_LABEL.test(describe) || firstPlainFile);
+  // Some sites have two file boxes for the same resume (drop zone + button): one upload is enough.
+  if (isResume && resumeDone) return null;
   if (isResume) {
     if (!ctx.settings.resumeFileData) {
       await log(ctx.step, 'No resume FILE saved - upload your resume PDF again in Setup so ApplyPilot can attach it to company forms', { jobId: ctx.job.jobId, level: 'warn' });
@@ -215,15 +217,38 @@ export function wrongContactValues(fields: CompanyField[], contextAt: (index: nu
   return wrong;
 }
 
+// "Required" / "please select" while the box already shows a value: the site never registered it (a custom dropdown
+// that only LOOKS chosen, a React box that missed the typing). Entering the same answer again, properly, is the fix.
+const NOT_REGISTERED_ERROR = /required|mandatory|please (select|choose|pick|fill|enter|answer|provide|complete)|select (an|one|a value)|(can ?not|can't|must not) be (blank|empty)|is (blank|empty|missing)|missing|^invalid$/i;
+
+/** The site's message says the value was not taken at all (as opposed to "this value is wrong"). */
+export function notRegistered(field: CompanyField): boolean {
+  return field.value.length > 0 && NOT_REGISTERED_ERROR.test(field.error);
+}
+
 /**
- * The site refused a box (Submit showed an error under it). Typing the same value again would be refused again, so:
- * a phone number is tried in another format (9876543210 / +919876543210 / +91 9876543210 / 09876543210); anything
- * else goes to the AI together with the site's message. Returns null when there is nothing different to try.
+ * Choices to offer when the site refused one: for "wrong value" messages on a dropdown / radio / checkbox, the refused
+ * choice is left out, so the next pick is a different one. For "required" (not registered) every choice stays, and so
+ * does every choice of a multi-choice checkbox group ("select at least 3" needs MORE ticks, not other ones).
+ */
+export function choicesAfterRefusal(field: CompanyField): string[] {
+  if (!field.error || field.value.length === 0 || notRegistered(field) || field.kind === 'checkbox') return field.options;
+  const refused = new Set(field.value.map((value) => value.toLowerCase()));
+  return field.options.filter((option) => !refused.has(option.toLowerCase()));
+}
+
+/**
+ * The site refused a box (Submit showed an error under it). What happens depends on what the site says:
+ *   - "required" / "please select" while a value shows -> the same answer again (it was never registered)
+ *   - a phone number in the wrong format -> another format (9876543210 / +919876543210 / +91 9876543210 / 09876543210)
+ *   - anything else -> null: the AI answers with the site's message and without the refused choice
+ * Text boxes, dropdowns, radio buttons and checkboxes all go through here.
  */
 export function refusedRetry(field: CompanyField, answer: string[], identity: FieldIdentity | null, ctx: FieldContext): string[] | null {
-  const shown = field.value[0] ?? '';
+  const shown = field.value.join(' | ');
   const same = (text: string) => text.replace(/\s+/g, '').toLowerCase() === shown.replace(/\s+/g, '').toLowerCase();
-  if (!field.error || !shown || !answer[0] || !same(answer[0])) return answer;
+  if (!field.error || !shown || !answer[0] || !same(answer.join(' | '))) return answer;
+  if (notRegistered(field)) return answer;
   if (identity !== 'phone') return null;
   const { code, national } = splitPhone(ctx.facts);
   const formats = [national, code && national ? `${code}${national}` : '', code && national ? `${code} ${national}` : '', national ? `0${national}` : ''];
@@ -343,10 +368,13 @@ export async function fillCompanyPage(
   let uploaded = false;
   const files = form.fields.filter((item) => item.kind === 'resume');
   const firstPlain = files.find((item) => !COVER_LETTER_LABEL.test(`${item.label} ${item.section} ${item.hints}`) && !OTHER_FILE_LABEL.test(`${item.label} ${item.section}`));
+  let resumeDone = false;
   for (const field of files) {
-    const result = await fillFile(field, ctx, field === firstPlain);
-    if (result === 'uploaded') uploaded = true;
-    else if (result) return result;
+    const result = await fillFile(field, ctx, field === firstPlain, resumeDone);
+    if (result === 'uploaded') {
+      uploaded = true;
+      resumeDone ||= !COVER_LETTER_LABEL.test(`${field.label} ${field.section} ${field.hints}`);
+    } else if (result) return result;
   }
   // Read again: the site may have filled name / email from the resume, and those answers stay.
   if (uploaded) form = await readForm(ctx);
@@ -375,14 +403,16 @@ export async function fillCompanyPage(
     const ruledRetry = ruled ? refusedRetry(field, ruled, identity, contextAt(index)) : null;
     if (ruled && ruledRetry) {
       if (ruledRetry !== ruled) await log(ctx.step, `The site refused "${field.value[0]}" for "${field.label}" (${field.error}) - trying "${ruledRetry[0]}"`, { jobId: job.jobId, level: 'warn' });
+      else if (field.error && notRegistered(field)) await log(ctx.step, `The ${field.kind} "${field.label}" shows "${field.value.join(', ')}" but the site says "${field.error}" - entering it again so the site registers it`, { jobId: job.jobId, level: 'warn' });
       answers.set(field.key, { answer: ruledRetry, source: 'rules' });
       continue;
     }
     if ((saved || ruled) && field.error) {
-      await log(ctx.step, `The site refused "${field.value[0]}" for "${field.label}" (${field.error}) - asking the AI with the site's message`, { jobId: job.jobId, level: 'warn' });
+      await log(ctx.step, `The site refused "${field.value.join(', ')}" in the ${field.kind} "${field.label}" (${field.error}) - asking the AI with the site's message${field.options.length ? ', without that choice' : ''}`, { jobId: job.jobId, level: 'warn' });
     }
     if (!aiMayAnswer(field, settings) || manual) continue;
-    forAi.push(field);
+    // A dropdown / radio / checkbox the site refused: the AI chooses again from the choices minus the refused one.
+    forAi.push(field.error ? { ...field, options: choicesAfterRefusal(field) } : field);
   }
 
   // Dropdowns that only show their choices when opened: read them so the AI picks from the real list.
@@ -399,7 +429,7 @@ export async function fillCompanyPage(
       if (isSensitiveIdField(field)) return { question: field.label, inputType: INPUT_TYPE_FOR_KIND[field.kind], options: [], reason: 'This form asks for an ID number, bank detail or password. ApplyPilot never stores or fills these - fill it yourself on the site.' };
       if (isConsentField(field) && !aiMayAnswer(field, settings)) return { question: field.label, inputType: INPUT_TYPE_FOR_KIND[field.kind], options: field.options, reason: 'A required agreement question. Turn on "Tick privacy / consent boxes" in Setup, or answer it yourself.' };
       if (isEeoField(field)) return { question: field.label, inputType: INPUT_TYPE_FOR_KIND[field.kind], options: field.options, reason: 'A required diversity question with no "prefer not to say" choice. Diversity answers never come from the AI - answer it yourself.' };
-      const single = manual ? { problem: 'Manual mode: waiting for your answer in the Review tab' } : await singleAnswer(field, field.options, ctx);
+      const single = manual ? { problem: 'Manual mode: waiting for your answer in the Review tab' } : await singleAnswer(field, choicesAfterRefusal(field), ctx);
       if ('problem' in single) return { question: field.label, inputType: INPUT_TYPE_FOR_KIND[field.kind], options: field.options, reason: single.problem };
       answer = single;
     }

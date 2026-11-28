@@ -16,16 +16,20 @@ vi.mock('../src/shared/log', () => ({ log: vi.fn(async () => undefined) }));
 
 import { captchaSolved } from '../src/company/classifyPage';
 import { dismissCookieBanner } from '../src/company/cookieBanner';
+import { describeCompanyPage } from '../src/company/describePage';
 import { identifyField, type FieldContext } from '../src/company/fieldAnswers';
-import { readCompanyForm } from '../src/company/readApplyForm';
+import { fillCompanyField } from '../src/company/applyActions';
+import { FIELD_KEY_ATTR, readCompanyForm } from '../src/company/readApplyForm';
 import { textToPdf, wrapLines } from '../src/company/textPdf';
 import type { CandidateProfile, Facts, Job } from '../src/db/types';
 import type { CompanyField, CompanyForm } from '../src/shared/messages';
 import { pageProblems } from '../src/steps/company/applyCompanySites';
-import { refusedRetry, wrongContactValues } from '../src/steps/company/fillCompanyPage';
+import { choicesAfterRefusal, refusedRetry, wrongContactValues } from '../src/steps/company/fillCompanyPage';
 
 HTMLElement.prototype.getClientRects = () => [{}] as unknown as DOMRectList;
 HTMLElement.prototype.scrollIntoView = () => undefined;
+// jsdom lacks CSS.escape, which the page actions use.
+(globalThis as unknown as { CSS: { escape: (text: string) => string } }).CSS ??= { escape: (text: string) => text.replace(/["\\]/g, '\\$&') };
 
 function field(partial: Partial<CompanyField>): CompanyField {
   return { key: 'f0', label: '', kind: 'text', options: [], value: [], required: false, error: '', section: '', hints: '', placeholder: '', ...partial };
@@ -145,6 +149,91 @@ describe('a box the site refused after Submit', () => {
     expect(refusedRetry(notice, ['30 days'], 'noticePeriod', context())).toBeNull();
     expect(refusedRetry({ ...notice, value: [] }, ['30'], 'noticePeriod', context())).toEqual(['30']);
     expect(refusedRetry({ ...notice, error: '' }, ['30 days'], 'noticePeriod', context())).toEqual(['30 days']);
+  });
+});
+
+describe('a refused dropdown, radio or checkbox: what the site says decides the retry', () => {
+  const dropdown = (error: string) => field({ label: 'Notice period', kind: 'custom_select', options: ['Immediate', '15 days', '30 days', '60 days'], value: ['15 days'], error });
+
+  it('"This field is required" while a choice shows: the site never registered it - the same choice again', () => {
+    expect(refusedRetry(dropdown('This field is required'), ['15 days'], 'noticePeriod', context())).toEqual(['15 days']);
+    expect(choicesAfterRefusal(dropdown('Please select an option'))).toEqual(['Immediate', '15 days', '30 days', '60 days']);
+  });
+
+  it('"Invalid selection": a different choice, never the refused one again', () => {
+    expect(refusedRetry(dropdown('Invalid selection for this role'), ['15 days'], 'noticePeriod', context())).toBeNull();
+    expect(choicesAfterRefusal(dropdown('Invalid selection for this role'))).toEqual(['Immediate', '30 days', '60 days']);
+  });
+
+  it('radio buttons and multi-choice checkboxes are handled the same way', () => {
+    const radio = field({ label: 'Willing to relocate?', kind: 'radio', options: ['Yes', 'No'], value: ['No'], error: 'Candidates must be willing to relocate' });
+    expect(choicesAfterRefusal(radio)).toEqual(['Yes']);
+    const boxes = field({ label: 'Skills', kind: 'checkbox', options: ['Java', 'React', 'PHP'], value: ['Java', 'React'], error: 'Select at least 3' });
+    expect(refusedRetry(boxes, ['Java', 'React'], null, context())).toBeNull();
+    expect(choicesAfterRefusal(boxes)).toEqual(['Java', 'React', 'PHP']); // "at least 3" needs more ticks, not other ones
+    expect(choicesAfterRefusal({ ...boxes, error: 'Required' })).toEqual(['Java', 'React', 'PHP']);
+  });
+});
+
+describe('searchable dropdowns (React Select): a choice must be picked, typing is not enough', () => {
+  // A small React-Select look-alike: the list opens on ArrowDown, a click shows the choice next to the input.
+  function reactSelect(options: string[], opensOnKey = true): HTMLInputElement {
+    document.body.innerHTML = `<div class="select__container"><div class="select__value"></div><input role="combobox" aria-autocomplete="list" ${FIELD_KEY_ATTR}="k1"><div class="menu"></div></div>`;
+    const input = document.querySelector('input') as HTMLInputElement;
+    const menu = document.querySelector('.menu') as HTMLElement;
+    const open = () => {
+      menu.innerHTML = options.map((option) => `<div role="option">${option}</div>`).join('');
+      menu.querySelectorAll('[role="option"]').forEach((element) => element.addEventListener('click', () => {
+        (document.querySelector('.select__value') as HTMLElement).textContent = element.textContent;
+        input.value = '';
+        menu.innerHTML = '';
+      }));
+    };
+    if (opensOnKey) input.addEventListener('keydown', (event) => { if ((event as KeyboardEvent).key === 'ArrowDown') open(); });
+    return input;
+  }
+
+  it('opens the list, picks the matching choice and checks the box now shows it', async () => {
+    reactSelect(['India (+91)', 'Indonesia (+62)', 'United States (+1)']);
+    await expect(fillCompanyField('k1', 'typeahead', ['India'])).resolves.toEqual({ filled: true, options: [] });
+    expect(document.querySelector('.select__value')?.textContent).toBe('India (+91)');
+  });
+
+  it('never reports a typed value as filled when nothing could be picked', async () => {
+    const input = reactSelect(['Yes', 'No'], false);
+    await expect(fillCompanyField('k1', 'typeahead', ['No'])).resolves.toEqual({ filled: false, options: [] });
+    expect(input.value).toBe(''); // the unpicked text is not left behind
+  }, 10_000); // waits for a list twice (after typing, after ArrowDown)
+});
+
+describe('after Submit', () => {
+  it('a confirmation written in a paragraph (not a heading) counts as success', () => {
+    document.body.innerHTML = '<div class="content"><p>Thank you for applying! Our team will review your profile.</p></div>';
+    expect(readCompanyForm(document, 'https://jobs.smartrecruiters.com/Crux/123').page).toBe('success');
+  });
+
+  it('a job page that mentions applications is still a job page', () => {
+    document.body.innerHTML = '<h1>Java Developer</h1><p>Once your application is submitted we call within a week.</p><button>Apply now</button>';
+    expect(readCompanyForm(document, 'https://careers.acme.com/jobs/1').page).toBe('job_description');
+  });
+});
+
+describe('Workday sign-in', () => {
+  it('"Create Account" with one email box and no Next is a sign-in page, not a form', () => {
+    document.body.innerHTML = '<div><label for="em">Email Address</label><input id="em" type="email"><button>Create Account</button><button>Sign In</button></div>';
+    expect(readCompanyForm(document, 'https://lnw.wd5.myworkdayjobs.com/en-US/careers/job/123/apply').page).toBe('login');
+  });
+});
+
+describe('page record for the report', () => {
+  it('lists headings, boxes and buttons - and never what you typed', () => {
+    document.body.innerHTML = `<h1>Your application</h1><form><div class="field"><label for="em">Email *</label><input id="em" type="email" required value="bobby@example.com"></div>
+      <div class="field"><label for="ph">Phone *</label><input id="ph" required></div><button type="submit">Submit</button></form>`;
+    const text = describeCompanyPage(document, 'https://careers.acme.com/apply');
+    expect(text).toContain('Headings: Your application');
+    expect(text).toContain('[email] "Email" (section: Your application) - filled');
+    expect(text).toContain('"Phone" (section: Your application) - EMPTY');
+    expect(text).not.toContain('bobby@example.com');
   });
 });
 

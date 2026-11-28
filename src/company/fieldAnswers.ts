@@ -379,7 +379,8 @@ export function ruleAnswerForField(field: CompanyField, ctx: FieldContext): stri
     }
     case 'phoneCountryCode': {
       if (!phone.code) return null;
-      if (field.options.length === 0) return field.kind === 'custom_select' ? [countryOf(facts) ?? phone.code] : [phone.code];
+      // A dropdown / searchable box lists countries ("India (+91)"): the country name finds it, "+91" often does not.
+      if (field.options.length === 0) return field.kind === 'custom_select' || field.kind === 'typeahead' ? [countryOf(facts) ?? phone.code] : [phone.code];
       const country = countryOf(facts);
       return fitContaining(field, `(${phone.code})`, phone.code, ...(country ? [country] : []));
     }
