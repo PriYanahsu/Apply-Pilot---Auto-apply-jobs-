@@ -22,7 +22,7 @@ import { textToPdf, wrapLines } from '../src/company/textPdf';
 import type { CandidateProfile, Facts, Job } from '../src/db/types';
 import type { CompanyField, CompanyForm } from '../src/shared/messages';
 import { pageProblems } from '../src/steps/company/applyCompanySites';
-import { wrongContactValues } from '../src/steps/company/fillCompanyPage';
+import { refusedRetry, wrongContactValues } from '../src/steps/company/fillCompanyPage';
 
 HTMLElement.prototype.getClientRects = () => [{}] as unknown as DOMRectList;
 HTMLElement.prototype.scrollIntoView = () => undefined;
@@ -129,6 +129,22 @@ describe('why the site refused Submit', () => {
     const page = readCompanyForm(document, 'https://careers.acme.com/apply');
     expect(page.errors).toContain('There was a problem submitting your application');
     expect(page.fields.find((item) => item.label === 'Email')?.error).not.toBe('');
+  });
+});
+
+describe('a box the site refused after Submit', () => {
+  it('a refused phone number is tried in another format, never the same one again', () => {
+    const phone = field({ label: 'Mobile', kind: 'tel', value: ['+91 98765 43210'], error: 'Enter a valid 10-digit mobile number' });
+    expect(refusedRetry(phone, ['+91 98765 43210'], 'phone', context())).toEqual(['9876543210']);
+    const again = { ...phone, value: ['9876543210'] };
+    expect(refusedRetry(again, ['9876543210'], 'phone', context())).toEqual(['+919876543210']);
+  });
+
+  it('anything else refused with the same value goes to the AI (null); a missing or different value is typed as is', () => {
+    const notice = field({ label: 'Notice period (days)', value: ['30 days'], error: 'Numbers only' });
+    expect(refusedRetry(notice, ['30 days'], 'noticePeriod', context())).toBeNull();
+    expect(refusedRetry({ ...notice, value: [] }, ['30'], 'noticePeriod', context())).toEqual(['30']);
+    expect(refusedRetry({ ...notice, error: '' }, ['30 days'], 'noticePeriod', context())).toEqual(['30 days']);
   });
 });
 

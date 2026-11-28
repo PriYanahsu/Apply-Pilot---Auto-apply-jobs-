@@ -26,7 +26,7 @@ import {
 } from '../../shared/messages';
 import { randomDelay } from '../../shared/sleep';
 import {
-  blockIndexes, CONTACT_IDENTITIES, fillTemplate, identifyField, isEeoField, isSensitiveIdField, ruleAnswerForField, type FieldContext, type FieldIdentity,
+  blockIndexes, CONTACT_IDENTITIES, fillTemplate, identifyField, splitPhone, isEeoField, isSensitiveIdField, ruleAnswerForField, type FieldContext, type FieldIdentity,
 } from '../../company/fieldAnswers';
 import { CONSENT_LABEL } from '../../company/readApplyForm';
 import { textToPdfDataUrl } from '../../company/textPdf';
@@ -215,6 +215,22 @@ export function wrongContactValues(fields: CompanyField[], contextAt: (index: nu
   return wrong;
 }
 
+/**
+ * The site refused a box (Submit showed an error under it). Typing the same value again would be refused again, so:
+ * a phone number is tried in another format (9876543210 / +919876543210 / +91 9876543210 / 09876543210); anything
+ * else goes to the AI together with the site's message. Returns null when there is nothing different to try.
+ */
+export function refusedRetry(field: CompanyField, answer: string[], identity: FieldIdentity | null, ctx: FieldContext): string[] | null {
+  const shown = field.value[0] ?? '';
+  const same = (text: string) => text.replace(/\s+/g, '').toLowerCase() === shown.replace(/\s+/g, '').toLowerCase();
+  if (!field.error || !shown || !answer[0] || !same(answer[0])) return answer;
+  if (identity !== 'phone') return null;
+  const { code, national } = splitPhone(ctx.facts);
+  const formats = [national, code && national ? `${code}${national}` : '', code && national ? `${code} ${national}` : '', national ? `0${national}` : ''];
+  const next = formats.find((format) => format && !same(format));
+  return next ? [next] : null;
+}
+
 async function savedAnswer(field: CompanyField): Promise<Answer | null> {
   const yours = (await db.answers.toArray()).filter((answer) => answer.source === 'user');
   const saved = findSavedAnswer(field.label, yours);
@@ -353,9 +369,18 @@ export async function fillCompanyPage(
     if (isSensitiveIdField(field)) continue; // never filled - a required one stops below
     const identity = identifyField(field);
     const saved = await savedAnswer(field);
-    if (saved) { answers.set(field.key, saved); continue; }
+    const savedRetry = saved ? refusedRetry(field, saved.answer, identity, contextAt(index)) : null;
+    if (saved && savedRetry) { answers.set(field.key, { ...saved, answer: savedRetry }); continue; }
     const ruled = !manual || (identity && CONTACT_IDENTITIES.has(identity)) || isEeoField(field) ? ruleAnswerForField(field, contextAt(index)) : null;
-    if (ruled) { answers.set(field.key, { answer: ruled, source: 'rules' }); continue; }
+    const ruledRetry = ruled ? refusedRetry(field, ruled, identity, contextAt(index)) : null;
+    if (ruled && ruledRetry) {
+      if (ruledRetry !== ruled) await log(ctx.step, `The site refused "${field.value[0]}" for "${field.label}" (${field.error}) - trying "${ruledRetry[0]}"`, { jobId: job.jobId, level: 'warn' });
+      answers.set(field.key, { answer: ruledRetry, source: 'rules' });
+      continue;
+    }
+    if ((saved || ruled) && field.error) {
+      await log(ctx.step, `The site refused "${field.value[0]}" for "${field.label}" (${field.error}) - asking the AI with the site's message`, { jobId: job.jobId, level: 'warn' });
+    }
     if (!aiMayAnswer(field, settings) || manual) continue;
     forAi.push(field);
   }
