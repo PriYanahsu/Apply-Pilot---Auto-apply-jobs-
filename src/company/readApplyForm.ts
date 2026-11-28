@@ -10,7 +10,7 @@
  */
 import type { CompanyField, CompanyForm } from '../shared/messages';
 import { adapterFor, type AtsAdapter } from './adapters';
-import { classifyPage, visibleCaptcha } from './classifyPage';
+import { classifyPage, captchaSolved, visibleCaptcha } from './classifyPage';
 import { CLICKABLE, cleanText, controlText, deepQueryAll, firstVisible, isVisible } from './dom';
 
 export const FIELD_KEY_ATTR = 'data-ap-key';
@@ -58,11 +58,21 @@ function wrapperLabel(control: HTMLElement): string {
   let wrapper = control.parentElement?.closest(WRAPPER) ?? null;
   for (let depth = 0; wrapper && depth < 4; depth += 1) {
     const labelish = Array.from(wrapper.querySelectorAll(LABELISH)).find((element) => !element.contains(control)
-      && !element.querySelector('input, select, textarea, [role="combobox"]') && cleanText(element.textContent));
+      && !element.querySelector('input, select, textarea, [role="combobox"]') && !labelOfAnotherControl(element, control) && cleanText(element.textContent));
     if (labelish) return cleanText(labelish.textContent);
     wrapper = wrapper.parentElement?.closest(WRAPPER) ?? null;
   }
   return '';
+}
+
+/**
+ * "Last name" next to an unlabelled email box belongs to the last-name box: a <label for> naming another control,
+ * or a label whose own field wrapper holds a different control.
+ */
+function labelOfAnotherControl(labelish: Element, control: HTMLElement): boolean {
+  if (labelish instanceof HTMLLabelElement && labelish.htmlFor && labelish.htmlFor !== control.id) return true;
+  const own = labelish.parentElement?.closest(WRAPPER);
+  return Boolean(own && !own.contains(control) && own.querySelector('input, select, textarea, [role="combobox"]'));
 }
 
 /** A <label> that wraps its input often also holds hints and status text: keep only the question part. */
@@ -116,7 +126,23 @@ function errorFor(control: HTMLElement): string {
   const block = control.closest('fieldset, .field, .form-group, .application-field, [class*="field"], [data-automation-id^="formField"]') ?? control.parentElement;
   const alert = block?.querySelector('[role="alert"], .error, .error-message, [class*="error-text"], [data-automation-id="errorMessage"]');
   if (alert && cleanText(alert.textContent) && isVisible(alert)) return cleanText(alert.textContent);
-  return control.getAttribute('aria-invalid') === 'true' ? 'invalid' : '';
+  if (control.getAttribute('aria-invalid') === 'true') return 'invalid';
+  // The browser's own check: a filled box in the wrong format (an email without @, a too-short phone).
+  const native = control as HTMLInputElement;
+  if (native.validity && !native.validity.valid && native.value?.trim() && native.type !== 'file') return native.validationMessage || 'invalid';
+  return '';
+}
+
+const FORM_ALERT = '[role="alert"], [aria-live="assertive"], [class*="error-summary" i], [class*="errorSummary" i], [class*="form-error" i], [class*="formError" i], [class*="alert-danger" i], [class*="error-banner" i], [class*="errorBanner" i], [data-automation-id="errorBanner"]';
+const FIELD_BLOCK = 'fieldset, .field, .form-group, .application-field, [class*="field"], [data-automation-id^="formField"]';
+
+/** "Please fix the errors below" / "There was a problem submitting": a message for the whole form, not one box. */
+function formAlerts(doc: Document): string[] {
+  const texts = deepQueryAll<HTMLElement>(doc, FORM_ALERT)
+    .filter((element) => isVisible(element) && !element.closest(FIELD_BLOCK) && !/cookie/i.test(element.textContent ?? ''))
+    .map((element) => cleanText(element.textContent))
+    .filter((text) => text.length >= 3 && text.length <= 300);
+  return Array.from(new Set(texts));
 }
 
 function parentAcrossShadow(element: Element): Element | null {
@@ -145,7 +171,7 @@ export function sectionOf(control: Element): string {
 }
 
 function hintsFor(control: HTMLElement): string {
-  const attributes = ['autocomplete', 'name', 'id', 'data-automation-id', 'data-qa', 'data-testid', 'data-ui', 'data-test'];
+  const attributes = ['autocomplete', 'name', 'id', 'data-automation-id', 'data-qa', 'data-testid', 'data-ui', 'data-test', 'accept'];
   return attributes.map((name) => control.getAttribute(name) ?? '').filter(Boolean).join(' ').toLowerCase().slice(0, 200);
 }
 
@@ -387,8 +413,9 @@ export function readCompanyForm(doc: Document = document, href: string = doc.URL
     fields: visibleFields,
     primaryButton: isForm ? primary?.action ?? null : null,
     addButtons: isForm ? addButtons : [],
-    errors: visibleFields.map((field) => field.error).filter(Boolean),
+    errors: isForm ? [...visibleFields.map((field) => field.error).filter(Boolean), ...formAlerts(doc)] : [],
     captcha: visibleCaptcha(doc),
+    captchaSolved: captchaSolved(doc),
     successText,
     pageText,
     // Labels, not values: filling a page must not look like "the page moved on".

@@ -64,6 +64,12 @@ function successHeading(doc: Document, adapter: AtsAdapter | null): string {
   return '';
 }
 
+/** The captcha's hidden answer box holds a token: the person solved it (reCAPTCHA, hCaptcha, Turnstile). */
+export function captchaSolved(doc: Document): boolean {
+  return deepQueryAll<HTMLTextAreaElement | HTMLInputElement>(doc, '[name="g-recaptcha-response"], [name="h-captcha-response"], [name="cf-turnstile-response"]')
+    .some((element) => element.value.trim().length > 20);
+}
+
 export function visibleCaptcha(doc: Document): boolean {
   return CAPTCHA_SELECTORS.some((selector) => deepQueryAll<HTMLElement>(doc, selector).some((element) => {
     if (element.closest('.grecaptcha-badge')) return false;

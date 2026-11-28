@@ -11,9 +11,9 @@
  * CALLED BY: steps/company/applyCompanySites.ts, steps/company/assistFill.ts
  */
 import { askGemini } from '../../ai/gemini';
-import { formFillPrompt, type FormPromptField } from '../../ai/prompts';
+import { formFillPrompt, profileTextPrompt, type FormPromptField } from '../../ai/prompts';
 import { COMPANY_AI_MAX_OPTIONS, COMPANY_MAX_REPEATER_BLOCKS, LINKEDIN_DELAY_BETWEEN_FIELDS_MS, MAX_EXPLAIN_ANSWER_CHARS, MAX_TEXT_ANSWER_CHARS, MIN_ANSWER_CONFIDENCE } from '../../config';
-import { db, getEffectiveFacts, jobPlatform, updateJob } from '../../db/database';
+import { db, getEffectiveFacts, jobPlatform, saveSettings, updateJob } from '../../db/database';
 import type { CandidateProfile, Job, QaItem, Settings } from '../../db/types';
 import { findSavedAnswer } from '../../matching/answerRules';
 import type { CompanyClient } from '../../orchestrator/companyClient';
@@ -26,9 +26,10 @@ import {
 } from '../../shared/messages';
 import { randomDelay } from '../../shared/sleep';
 import {
-  blockIndexes, CONTACT_IDENTITIES, identifyField, isEeoField, isSensitiveIdField, ruleAnswerForField, type FieldContext, type FieldIdentity,
+  blockIndexes, CONTACT_IDENTITIES, fillTemplate, identifyField, splitPhone, isEeoField, isSensitiveIdField, ruleAnswerForField, type FieldContext, type FieldIdentity,
 } from '../../company/fieldAnswers';
 import { CONSENT_LABEL } from '../../company/readApplyForm';
+import { textToPdfDataUrl } from '../../company/textPdf';
 import { needsExplanation, resolveAnswer, shortenAnswer, validateAgainstOptions } from '../8-answerScreening';
 
 const INPUT_TYPE_FOR_KIND: Record<CompanyField['kind'], ChatInputType> = {
@@ -39,6 +40,8 @@ const LONG_TEXT_CHARS = 1_200;
 const OPTIONAL_MIN_CONFIDENCE = 0.7;
 const RESUME_LABEL = /resume|\bcv\b|curriculum/i;
 const COVER_LETTER_LABEL = /cover ?letter/i;
+// File boxes that are clearly for something else never get the resume, even when they come first.
+const OTHER_FILE_LABEL = /transcript|portfolio|certificat|photo|picture|passport|identity|\bid proof|work sample|writing sample|marksheet|offer letter|payslip|relieving/i;
 
 export interface UnansweredQuestion {
   question: string;
@@ -86,22 +89,68 @@ function questionText(field: CompanyField): string {
   return `${field.label}${where}${format}${error}`;
 }
 
-async function fillFile(field: CompanyField, ctx: PageContext): Promise<UnansweredQuestion | 'uploaded' | null> {
+/** A file box that only takes Word / text files cannot get the PDF. */
+function refusesPdf(field: CompanyField): boolean {
+  const accept = /(?:^|\s)(\.[a-z0-9]+(?:,\s*\.?[a-z0-9/+*.-]+)*)/i.exec(field.hints)?.[1] ?? '';
+  return accept !== '' && !/pdf|\*/i.test(accept);
+}
+
+/**
+ * Your cover letter for this job: the Setup template with {company} / {title} filled in. With no template yet,
+ * the AI writes one from your resume ONCE and it is saved in Setup (edit it there; it is reused for every job).
+ */
+async function coverLetterText(ctx: PageContext): Promise<string> {
+  let template = ctx.settings.externalApply.coverLetter.trim();
+  if (!template) {
+    try {
+      const platform = jobPlatform(ctx.job);
+      template = (await askGemini(profileTextPrompt('coverLetter', getEffectiveFacts(ctx.settings, ctx.profile, platform), ctx.profile, ctx.settings.externalApply.aboutMe), ctx.job.jobId)).trim();
+    } catch (error) {
+      if (isRunLevelError(error)) throw error;
+      await log(ctx.step, `The AI could not write a cover letter: ${errorMessage(error)}`, { jobId: ctx.job.jobId, level: 'warn' });
+      return '';
+    }
+    ctx.settings.externalApply = { ...ctx.settings.externalApply, coverLetter: template };
+    await saveSettings({ externalApply: ctx.settings.externalApply });
+    await log(ctx.step, 'No cover letter in Setup yet - the AI wrote one from your resume and saved it in Setup > Company-site applications (edit it there)', { jobId: ctx.job.jobId });
+  }
+  return fillTemplate(template, ctx.job);
+}
+
+async function upload(field: CompanyField, fileName: string, dataUrl: string, what: string, ctx: PageContext): Promise<'uploaded'> {
+  await ctx.client.send({ type: 'CO_UPLOAD_RESUME', key: field.key, fileName, dataUrl }, emptySchema, ctx.job.jobId);
+  await log(ctx.step, `Uploaded ${what} (${fileName}) to "${field.label || field.section || 'file upload'}"`, { jobId: ctx.job.jobId });
+  return 'uploaded';
+}
+
+/**
+ * Resume and cover-letter FILE boxes. Which is which: the label, the section ("Resume/CV", "Cover Letter") or the
+ * HTML names - and a file box named neither ("Attach", "Upload file") is the resume when it is the first one.
+ */
+async function fillFile(field: CompanyField, ctx: PageContext, firstPlainFile: boolean): Promise<UnansweredQuestion | 'uploaded' | null> {
   if (field.value.length > 0 && field.error === '') return null;
-  // Greenhouse labels both upload buttons "Attach": the section ("Resume/CV", "Cover Letter") says which is which.
-  const isCoverLetter = COVER_LETTER_LABEL.test(field.label) || COVER_LETTER_LABEL.test(field.section) || COVER_LETTER_LABEL.test(field.hints);
-  const isResume = !isCoverLetter && (RESUME_LABEL.test(field.label) || RESUME_LABEL.test(field.hints) || RESUME_LABEL.test(field.section) || field.label === '');
-  if (isResume && ctx.settings.resumeFileData) {
-    const fileName = ctx.settings.resumeFileName && ctx.settings.resumeFileName !== 'pasted text' ? ctx.settings.resumeFileName : 'resume.pdf';
-    await ctx.client.send({ type: 'CO_UPLOAD_RESUME', key: field.key, fileName, dataUrl: ctx.settings.resumeFileData }, emptySchema, ctx.job.jobId);
-    await log(ctx.step, `Uploaded ${fileName} to "${field.label || 'Resume'}"`, { jobId: ctx.job.jobId });
-    return 'uploaded';
+  const describe = `${field.label} ${field.section} ${field.hints}`;
+  const isCoverLetter = COVER_LETTER_LABEL.test(describe);
+  const isResume = !isCoverLetter && (RESUME_LABEL.test(describe) || firstPlainFile);
+  if (isResume) {
+    if (!ctx.settings.resumeFileData) {
+      await log(ctx.step, 'No resume FILE saved - upload your resume PDF again in Setup so ApplyPilot can attach it to company forms', { jobId: ctx.job.jobId, level: 'warn' });
+    } else if (refusesPdf(field)) {
+      await log(ctx.step, `"${field.label || 'Resume'}" only takes other file types than PDF (${field.hints}) - not uploaded`, { jobId: ctx.job.jobId, level: 'warn' });
+    } else {
+      const fileName = ctx.settings.resumeFileName && ctx.settings.resumeFileName !== 'pasted text' ? ctx.settings.resumeFileName : 'resume.pdf';
+      return upload(field, fileName, ctx.settings.resumeFileData, 'your resume', ctx);
+    }
+  }
+  if (isCoverLetter && !refusesPdf(field)) {
+    const text = await coverLetterText(ctx);
+    if (text) return upload(field, 'Cover letter.pdf', textToPdfDataUrl(text), 'your cover letter', ctx);
   }
   if (!field.required) return null;
   const reason = isResume
-    ? 'This form requires a resume file. Upload your resume PDF again in Setup so ApplyPilot keeps a copy of the file.'
+    ? (ctx.settings.resumeFileData ? `This form needs the resume as ${field.hints.match(/\.[a-z]+/gi)?.join(' / ') ?? 'another file type'}, not PDF.` : 'This form requires a resume file. Upload your resume PDF again in Setup so ApplyPilot keeps a copy of the file.')
     : isCoverLetter
-      ? 'This form requires a cover-letter FILE. ApplyPilot only writes cover letters into text boxes.'
+      ? 'This form requires a cover-letter file and none could be made (no template in Setup, and the AI could not write one).'
       : `This form requires a file ("${field.label}") that ApplyPilot does not have.`;
   return { question: field.label || 'Resume', inputType: 'file', options: [], reason };
 }
@@ -136,6 +185,50 @@ function fieldContext(fields: CompanyField[], ctx: PageContext): (index: number)
   const pageIdentities = new Set(fields.map((field) => identifyField(field)).filter((identity): identity is FieldIdentity => identity !== null));
   const blocks = blockIndexes(fields);
   return (index) => ({ facts, profile: ctx.profile, settings: ctx.settings, job: ctx.job, pageIdentities, blockIndex: blocks[index] ?? 0 });
+}
+
+// Contact details the page may already hold wrongly - the site's own resume parser, or a box filled from a label
+// that belonged to the field next to it. When they differ from your profile they are typed again, and the whole
+// page is checked once more after filling.
+const VERIFIED_IDENTITIES = new Set<FieldIdentity>(['firstName', 'middleName', 'lastName', 'fullName', 'email', 'phone']);
+const TYPED_KINDS = new Set<CompanyField['kind']>(['text', 'email', 'tel']);
+
+function sameValue(identity: FieldIdentity, shown: string, wanted: string): boolean {
+  if (identity === 'phone') {
+    const [have, want] = [shown.replace(/\D/g, ''), wanted.replace(/\D/g, '')];
+    return have.length > 0 && (have.endsWith(want.slice(-10)) || want.endsWith(have.slice(-10)));
+  }
+  const tidy = (text: string) => text.trim().toLowerCase().replace(/\s+/g, ' ');
+  return tidy(shown) === tidy(wanted);
+}
+
+/** Filled contact boxes whose value is not what your profile says: key -> the right value. */
+export function wrongContactValues(fields: CompanyField[], contextAt: (index: number) => FieldContext): Map<string, string[]> {
+  const wrong = new Map<string, string[]>();
+  for (const [index, field] of fields.entries()) {
+    if (!TYPED_KINDS.has(field.kind) || field.value.length === 0) continue;
+    const identity = identifyField(field);
+    if (!identity || !VERIFIED_IDENTITIES.has(identity)) continue;
+    const wanted = ruleAnswerForField(field, contextAt(index));
+    if (wanted?.[0] && !sameValue(identity, field.value[0] ?? '', wanted[0])) wrong.set(field.key, wanted);
+  }
+  return wrong;
+}
+
+/**
+ * The site refused a box (Submit showed an error under it). Typing the same value again would be refused again, so:
+ * a phone number is tried in another format (9876543210 / +919876543210 / +91 9876543210 / 09876543210); anything
+ * else goes to the AI together with the site's message. Returns null when there is nothing different to try.
+ */
+export function refusedRetry(field: CompanyField, answer: string[], identity: FieldIdentity | null, ctx: FieldContext): string[] | null {
+  const shown = field.value[0] ?? '';
+  const same = (text: string) => text.replace(/\s+/g, '').toLowerCase() === shown.replace(/\s+/g, '').toLowerCase();
+  if (!field.error || !shown || !answer[0] || !same(answer[0])) return answer;
+  if (identity !== 'phone') return null;
+  const { code, national } = splitPhone(ctx.facts);
+  const formats = [national, code && national ? `${code}${national}` : '', code && national ? `${code} ${national}` : '', national ? `0${national}` : ''];
+  const next = formats.find((format) => format && !same(format));
+  return next ? [next] : null;
 }
 
 async function savedAnswer(field: CompanyField): Promise<Answer | null> {
@@ -211,6 +304,10 @@ async function singleAnswer(field: CompanyField, options: string[], ctx: PageCon
 }
 
 async function fillOne(field: CompanyField, answer: Answer, ctx: PageContext, contextFor: FieldContext): Promise<UnansweredQuestion | null> {
+  if (field.kind === 'email' && !answer.answer[0]?.includes('@')) {
+    await log(ctx.step, `Not typing "${answer.answer[0]}" into the email box "${field.label}"`, { jobId: ctx.job.jobId, level: 'warn' });
+    return field.required ? { question: field.label, inputType: 'text', options: [], reason: 'An email box got an answer that is not an email address' } : null;
+  }
   let result = await ctx.client.send({ type: 'CO_FILL_FIELD', key: field.key, kind: field.kind, answer: answer.answer }, companyFillSchema, ctx.job.jobId);
   let final = answer;
   if (!result.filled && result.options.length > 0) {
@@ -244,8 +341,10 @@ export async function fillCompanyPage(
   const ctx: PageContext = { client, job, settings, profile, qa, step };
   let form = page;
   let uploaded = false;
-  for (const field of form.fields.filter((item) => item.kind === 'resume')) {
-    const result = await fillFile(field, ctx);
+  const files = form.fields.filter((item) => item.kind === 'resume');
+  const firstPlain = files.find((item) => !COVER_LETTER_LABEL.test(`${item.label} ${item.section} ${item.hints}`) && !OTHER_FILE_LABEL.test(`${item.label} ${item.section}`));
+  for (const field of files) {
+    const result = await fillFile(field, ctx, field === firstPlain);
     if (result === 'uploaded') uploaded = true;
     else if (result) return result;
   }
@@ -257,15 +356,31 @@ export async function fillCompanyPage(
   const contextAt = fieldContext(fields, ctx);
   const manual = settings.answerMode === 'manual';
   const answers = new Map<string, Answer>();
+  const wrong = wrongContactValues(fields, contextAt);
+  for (const [key, answer] of wrong) {
+    const field = fields.find((item) => item.key === key);
+    await log(ctx.step, `"${field?.label}" already showed "${field?.value[0]}" - typing "${answer[0]}" from your profile instead`, { jobId: job.jobId, level: 'warn' });
+    answers.set(key, { answer, source: 'rules' });
+  }
+  const mustFill = (field: CompanyField) => needsAnswer(field) || wrong.has(field.key);
   const forAi: CompanyField[] = [];
   for (const [index, field] of fields.entries()) {
     if (!needsAnswer(field)) continue;
     if (isSensitiveIdField(field)) continue; // never filled - a required one stops below
     const identity = identifyField(field);
     const saved = await savedAnswer(field);
-    if (saved) { answers.set(field.key, saved); continue; }
+    const savedRetry = saved ? refusedRetry(field, saved.answer, identity, contextAt(index)) : null;
+    if (saved && savedRetry) { answers.set(field.key, { ...saved, answer: savedRetry }); continue; }
     const ruled = !manual || (identity && CONTACT_IDENTITIES.has(identity)) || isEeoField(field) ? ruleAnswerForField(field, contextAt(index)) : null;
-    if (ruled) { answers.set(field.key, { answer: ruled, source: 'rules' }); continue; }
+    const ruledRetry = ruled ? refusedRetry(field, ruled, identity, contextAt(index)) : null;
+    if (ruled && ruledRetry) {
+      if (ruledRetry !== ruled) await log(ctx.step, `The site refused "${field.value[0]}" for "${field.label}" (${field.error}) - trying "${ruledRetry[0]}"`, { jobId: job.jobId, level: 'warn' });
+      answers.set(field.key, { answer: ruledRetry, source: 'rules' });
+      continue;
+    }
+    if ((saved || ruled) && field.error) {
+      await log(ctx.step, `The site refused "${field.value[0]}" for "${field.label}" (${field.error}) - asking the AI with the site's message`, { jobId: job.jobId, level: 'warn' });
+    }
     if (!aiMayAnswer(field, settings) || manual) continue;
     forAi.push(field);
   }
@@ -277,7 +392,7 @@ export async function fillCompanyPage(
   for (const [key, answer] of await batchAnswers(forAi, ctx)) answers.set(key, answer);
 
   for (const [index, field] of fields.entries()) {
-    if (!needsAnswer(field)) continue;
+    if (!mustFill(field)) continue;
     let answer = answers.get(field.key);
     if (!answer) {
       if (!field.required) continue;
@@ -291,5 +406,22 @@ export async function fillCompanyPage(
     const stopped = await fillOne(field, answer, ctx, contextAt(index));
     if (stopped) return stopped;
   }
-  return null;
+  return verifyContactFields(ctx);
+}
+
+/** Reads the page back: every contact box must now show your value. One more try for any that does not. */
+async function verifyContactFields(ctx: PageContext): Promise<UnansweredQuestion | null> {
+  const form = await readForm(ctx);
+  const contextAt = fieldContext(form.fields, ctx);
+  for (const [key, answer] of wrongContactValues(form.fields, contextAt)) {
+    const field = form.fields.find((item) => item.key === key);
+    if (!field) continue;
+    await log(ctx.step, `Check after filling: "${field.label}" shows "${field.value[0]}" - typing "${answer[0]}" again`, { jobId: ctx.job.jobId, level: 'warn' });
+    await ctx.client.send({ type: 'CO_FILL_FIELD', key, kind: field.kind, answer }, companyFillSchema, ctx.job.jobId);
+  }
+  const still = wrongContactValues((await readForm(ctx)).fields, contextAt);
+  const [firstKey] = still.keys();
+  const stuck = form.fields.find((item) => item.key === firstKey);
+  if (!stuck) return null;
+  return { question: stuck.label, inputType: 'text', options: [], reason: `"${stuck.label}" keeps showing a different value than your profile (${still.get(stuck.key)?.[0]}) - check this form yourself` };
 }

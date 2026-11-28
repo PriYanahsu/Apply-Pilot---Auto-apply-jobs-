@@ -13,6 +13,7 @@ import type { CompanyField, CompanyForm } from '../shared/messages';
 import { sleep } from '../shared/sleep';
 import { adapterFor } from './adapters';
 import { findApplyControl } from './classifyPage';
+import { dismissCookieBanner } from './cookieBanner';
 import { cleanText, deepQueryAll, isVisible } from './dom';
 import { ariaChoiceText, FIELD_KEY_ATTR, findPrimaryControl, formRoot, labelFor, readCompanyForm } from './readApplyForm';
 
@@ -170,7 +171,12 @@ export async function readFieldOptions(key: string): Promise<{ options: string[]
   return { options: Array.from(new Set(options)) };
 }
 
-/** Puts the saved resume PDF into a file input (React / Angular sites read the input's change event). */
+/** The site shows the file name (or the input still holds the file) after an upload. */
+function fileShown(zone: HTMLElement, input: HTMLInputElement, fileName: string): boolean {
+  return (input.files?.length ?? 0) > 0 && cleanText(zone.textContent).toLowerCase().includes(fileName.toLowerCase().replace(/\.[a-z]+$/, ''));
+}
+
+/** Puts a file (resume PDF, cover letter PDF) into a file input (React / Angular sites read the input's change event). */
 export async function uploadCompanyResume(key: string, fileName: string, dataUrl: string): Promise<{ filled: true }> {
   const input = elementsForKey(key)[0];
   if (!(input instanceof HTMLInputElement) || input.type !== 'file') throw makeError('SELECTOR_MISSING', `Resume upload ${key} disappeared`, 'field');
@@ -182,6 +188,14 @@ export async function uploadCompanyResume(key: string, fileName: string, dataUrl
   input.files = transfer.files;
   input.dispatchEvent(new Event('input', { bubbles: true }));
   input.dispatchEvent(new Event('change', { bubbles: true }));
+  await sleep(SETTLE_MS);
+  // Drag-and-drop boxes (react-dropzone and others) may only listen for a drop: give them the file that way too.
+  const dropZone = input.closest<HTMLElement>('[class*="drop" i], [data-testid*="drop" i], [class*="upload" i], [class*="attach" i]');
+  if (dropZone && !fileShown(dropZone, input, fileName)) {
+    for (const name of ['dragenter', 'dragover', 'drop']) {
+      dropZone.dispatchEvent(new DragEvent(name, { bubbles: true, cancelable: true, dataTransfer: transfer }));
+    }
+  }
   // Many sites parse the resume and prefill name / email a moment later.
   await sleep(SETTLE_MS * 3);
   return { filled: true };
@@ -189,6 +203,7 @@ export async function uploadCompanyResume(key: string, fileName: string, dataUrl
 
 /** Clicks Submit / Review / Next. In Test mode Submit is never clicked. */
 export async function clickCompanyPrimary(allowSubmit: boolean): Promise<{ action: 'submit' | 'review' | 'next' | 'none'; clicked: boolean }> {
+  await dismissCookieBanner(); // a banner over the button would swallow the click
   const primary = findPrimaryControl(document, formRoot(document), adapterFor(location.href));
   if (!primary) return { action: 'none', clicked: false };
   if (primary.action === 'submit' && !allowSubmit) return { action: 'submit', clicked: false };
@@ -198,6 +213,7 @@ export async function clickCompanyPrimary(allowSubmit: boolean): Promise<{ actio
 
 /** Clicks "Apply" (or "Apply manually") on a job page. Returns its link so the caller can follow a new tab. */
 export async function clickApplyControl(): Promise<{ clicked: boolean; href: string; opensNewTab: boolean; text: string }> {
+  await dismissCookieBanner();
   const control = findApplyControl(document, adapterFor(location.href));
   if (!control) return { clicked: false, href: '', opensNewTab: false, text: '' };
   const link = control.element.closest('a');
@@ -228,11 +244,13 @@ export async function waitForCompanyFormChange(previousSignature: string, timeou
     console.log('[company] form did not change in time', error);
   }
   await sleep(SETTLE_MS);
+  await dismissCookieBanner(); // a new page can bring its own banner
   return readCompanyForm(document, location.href);
 }
 
 /** Single-page apps draw the form after "load": wait until the page is something we recognise. */
 export async function waitForPageReady(timeoutMs: number): Promise<CompanyForm> {
+  await dismissCookieBanner();
   try {
     await waitForCondition(() => {
       const form = readCompanyForm(document, location.href);
@@ -242,5 +260,6 @@ export async function waitForPageReady(timeoutMs: number): Promise<CompanyForm> 
     console.log('[company] page still not recognised', error);
   }
   await sleep(SETTLE_MS);
+  await dismissCookieBanner(); // banners often appear a moment after the page
   return readCompanyForm(document, location.href);
 }

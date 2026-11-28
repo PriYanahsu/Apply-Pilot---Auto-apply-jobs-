@@ -186,9 +186,11 @@ describe('filling a whole company form page', () => {
     expect(stopped?.reason).toMatch(/Manual mode/);
   });
 
-  it('keeps answers the site already filled in', async () => {
-    (document.getElementById('em') as HTMLInputElement).value = 'from-resume-parse@example.com';
+  it('keeps answers the site already filled in, but corrects a contact detail its resume reader got wrong', async () => {
+    (document.getElementById('em') as HTMLInputElement).value = 'Sharma'; // the last name, put in the email box
+    (document.getElementById('why') as HTMLTextAreaElement).value = 'Typed by the site from my profile.';
     await fillCompanyPage(readCompanyForm(document, HREF), JOB, settings(), PROFILE, [], client);
-    expect(value('em')).toBe('from-resume-parse@example.com');
+    expect(value('em')).toBe('priya@example.com');
+    expect(value('why')).toBe('Typed by the site from my profile.');
   });
 });

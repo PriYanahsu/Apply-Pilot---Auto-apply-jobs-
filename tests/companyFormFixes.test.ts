@@ -1,0 +1,158 @@
+// @vitest-environment jsdom
+/**
+ * FILE: tests/companyFormFixes.test.ts
+ * WHAT: What a company form needs beyond typing answers: closing the cookie banner (necessary-only first), the right
+ *       value in the right box (an unlabelled email box next to "Last name"), re-checking values the site pre-filled,
+ *       the cover letter as a PDF file, why the site refused Submit, and noticing that you solved a captcha.
+ */
+import { describe, expect, it, vi } from 'vitest';
+
+vi.mock('../src/shared/sleep', () => ({ sleep: () => Promise.resolve(), randomDelay: () => Promise.resolve(0), randomBetween: (min: number) => min }));
+vi.mock('../src/naukri/domHelpers', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../src/naukri/domHelpers')>()),
+  humanClick: async (element: HTMLElement) => element.click(),
+}));
+vi.mock('../src/shared/log', () => ({ log: vi.fn(async () => undefined) }));
+
+import { captchaSolved } from '../src/company/classifyPage';
+import { dismissCookieBanner } from '../src/company/cookieBanner';
+import { identifyField, type FieldContext } from '../src/company/fieldAnswers';
+import { readCompanyForm } from '../src/company/readApplyForm';
+import { textToPdf, wrapLines } from '../src/company/textPdf';
+import type { CandidateProfile, Facts, Job } from '../src/db/types';
+import type { CompanyField, CompanyForm } from '../src/shared/messages';
+import { pageProblems } from '../src/steps/company/applyCompanySites';
+import { refusedRetry, wrongContactValues } from '../src/steps/company/fillCompanyPage';
+
+HTMLElement.prototype.getClientRects = () => [{}] as unknown as DOMRectList;
+HTMLElement.prototype.scrollIntoView = () => undefined;
+
+function field(partial: Partial<CompanyField>): CompanyField {
+  return { key: 'f0', label: '', kind: 'text', options: [], value: [], required: false, error: '', section: '', hints: '', placeholder: '', ...partial };
+}
+
+const FACTS: Facts = { fullName: 'Bobby Kumar Singh', email: 'bobby@example.com', phone: '+91 98765 43210' };
+const PROFILE = { id: 'main', name: 'Bobby Kumar Singh', workHistory: [], education: [], skills: [] } as unknown as CandidateProfile;
+const JOB = { title: 'Java Developer', company: 'Acme', platform: 'naukri', location: 'Hyderabad' } as unknown as Job;
+const context = (): FieldContext => ({
+  facts: FACTS, profile: PROFILE, job: JOB, pageIdentities: new Set(), blockIndex: 0,
+  settings: { autoAnswerPreferences: true, externalApply: { enabled: true, anySite: true, maxPerRun: 5, perHostDaily: 3, autoConsent: true, eeo: 'decline', coverLetter: '', aboutMe: '' } },
+});
+
+describe('cookie banners', () => {
+  it('chooses "Reject all" / necessary-only when the banner offers it', async () => {
+    document.body.innerHTML = `<div id="cookie-banner"><p>We use cookies to improve your experience.</p>
+      <button id="yes">Accept all</button><button id="no">Reject all</button></div><form><input name="first"></form>`;
+    const clicked: string[] = [];
+    document.querySelectorAll('button').forEach((button) => button.addEventListener('click', () => clicked.push(button.id)));
+    await expect(dismissCookieBanner(document)).resolves.toBe('reject all');
+    expect(clicked).toEqual(['no']);
+  });
+
+  it('uses the banner tool\'s own reject button (OneTrust)', async () => {
+    document.body.innerHTML = '<div id="onetrust-banner-sdk"><button id="onetrust-accept-btn-handler">Accept</button><button id="onetrust-reject-all-handler">Reject All</button></div>';
+    await expect(dismissCookieBanner(document)).resolves.toBe('reject all');
+  });
+
+  it('accepts when that is the only way past the banner', async () => {
+    document.body.innerHTML = '<div class="cookie-consent">This site uses cookies. <button>Got it</button></div>';
+    await expect(dismissCookieBanner(document)).resolves.toBe('got it');
+  });
+
+  it('never clicks anything on the application form itself, even when it mentions cookies', async () => {
+    document.body.innerHTML = `<div role="dialog"><h2>Apply</h2><p>Read our cookie policy.</p><input type="email"><input type="file">
+      <button>OK</button><button>Close</button></div>`;
+    await expect(dismissCookieBanner(document)).resolves.toBe('');
+  });
+});
+
+describe('the right value in the right box', () => {
+  it('an unlabelled email box next to "Last name" is not read as "Last name"', () => {
+    document.body.innerHTML = `<form><div class="fields-row">
+      <div class="field"><label>First name</label><input name="a1"></div>
+      <div class="field"><label>Last name</label><input name="a2"></div>
+      <div class="field"><input type="text" name="a3"></div>
+      </div></form>`;
+    const fields = readCompanyForm(document, 'https://careers.acme.com/apply').fields;
+    expect(fields.map((item) => item.label)).toEqual(['First name', 'Last name', 'a3']);
+  });
+
+  it('type="email" or autocomplete wins over a wrong label', () => {
+    expect(identifyField(field({ label: 'Last name', kind: 'email' }))).toBe('email');
+    expect(identifyField(field({ label: 'Name', hints: 'family-name surname' }))).toBe('lastName');
+    expect(identifyField(field({ label: 'Last name', hints: 'email' }))).toBe('email');
+    expect(identifyField(field({ label: 'Referee email', kind: 'email' }))).toBeNull(); // someone else's email: never yours
+  });
+
+  it('finds a pre-filled box that holds the wrong value (the site\'s resume parser put the last name in the email box)', () => {
+    const fields = [
+      field({ key: 'f0', label: 'First name', value: ['Bobby'] }),
+      field({ key: 'f1', label: 'Last name', value: ['Singh'] }),
+      field({ key: 'f2', label: 'Email', kind: 'email', value: ['Singh'] }),
+      field({ key: 'f3', label: 'Phone', kind: 'tel', value: ['9876543210'] }),
+    ];
+    const wrong = wrongContactValues(fields, () => context());
+    expect([...wrong.entries()]).toEqual([['f2', ['bobby@example.com']]]);
+  });
+});
+
+describe('cover letter file', () => {
+  it('wraps long lines and makes a well-formed PDF', () => {
+    const text = `Dear Hiring Team at Acme,\n${'I build Java services with Spring Boot. '.repeat(10)}\nRegards,\nBobby`;
+    expect(wrapLines(text).every((line) => line.length <= 92)).toBe(true);
+    const pdf = textToPdf(text);
+    expect(pdf.startsWith('%PDF-1.4')).toBe(true);
+    expect(pdf).toContain('(Dear Hiring Team at Acme,) Tj');
+    const xref = Number(/startxref\n(\d+)/.exec(pdf)?.[1]);
+    expect(pdf.slice(xref, xref + 4)).toBe('xref');
+  });
+});
+
+describe('why the site refused Submit', () => {
+  const form = (partial: Partial<CompanyForm>): CompanyForm => ({
+    page: 'form', open: true, done: false, blocked: '', progress: '', fields: [], primaryButton: 'submit', addButtons: [], errors: [],
+    captcha: false, captchaSolved: false, successText: '', pageText: '', signature: 's', ...partial,
+  });
+
+  it('lists the site\'s messages and, when nothing moved, every empty required box', () => {
+    const page = form({
+      errors: ['Please fix the errors below', 'invalid'],
+      fields: [field({ label: 'Phone', error: 'invalid', value: ['123'] }), field({ label: 'Notice period', required: true }), field({ label: 'Resume', kind: 'resume', required: true })],
+    });
+    expect(pageProblems(page, true)).toEqual(['Please fix the errors below', '"Phone" is marked invalid', '"Notice period" is empty']);
+    expect(pageProblems(page, false)).toEqual(['Please fix the errors below', '"Phone" is marked invalid']);
+  });
+
+  it('reads a message shown above the form, and the browser\'s own format check', () => {
+    document.body.innerHTML = `<div role="alert">There was a problem submitting your application</div>
+      <form><div class="field"><label for="e">Email</label><input id="e" type="email" value="bobby"></div><div class="field"><label for="n">Name</label><input id="n"></div><button type="submit">Submit application</button></form>`;
+    const page = readCompanyForm(document, 'https://careers.acme.com/apply');
+    expect(page.errors).toContain('There was a problem submitting your application');
+    expect(page.fields.find((item) => item.label === 'Email')?.error).not.toBe('');
+  });
+});
+
+describe('a box the site refused after Submit', () => {
+  it('a refused phone number is tried in another format, never the same one again', () => {
+    const phone = field({ label: 'Mobile', kind: 'tel', value: ['+91 98765 43210'], error: 'Enter a valid 10-digit mobile number' });
+    expect(refusedRetry(phone, ['+91 98765 43210'], 'phone', context())).toEqual(['9876543210']);
+    const again = { ...phone, value: ['9876543210'] };
+    expect(refusedRetry(again, ['9876543210'], 'phone', context())).toEqual(['+919876543210']);
+  });
+
+  it('anything else refused with the same value goes to the AI (null); a missing or different value is typed as is', () => {
+    const notice = field({ label: 'Notice period (days)', value: ['30 days'], error: 'Numbers only' });
+    expect(refusedRetry(notice, ['30 days'], 'noticePeriod', context())).toBeNull();
+    expect(refusedRetry({ ...notice, value: [] }, ['30'], 'noticePeriod', context())).toEqual(['30']);
+    expect(refusedRetry({ ...notice, error: '' }, ['30 days'], 'noticePeriod', context())).toEqual(['30 days']);
+  });
+});
+
+describe('captcha', () => {
+  it('notices that you solved it (the answer token is filled)', () => {
+    document.body.innerHTML = '<textarea name="g-recaptcha-response"></textarea>';
+    expect(captchaSolved(document)).toBe(false);
+    (document.querySelector('textarea') as HTMLTextAreaElement).value = '03AFcWeA7-a-long-token-from-google-recaptcha';
+    expect(captchaSolved(document)).toBe(true);
+  });
+});

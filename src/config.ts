@@ -126,6 +126,8 @@ export const COMPANY_MAX_APPLY_CLICKS = 3;         // job page -> "Apply" -> "Ap
 export const COMPANY_FORM_TIMEOUT_MS = 12_000;
 export const COMPANY_PAGE_READY_TIMEOUT_MS = 15_000; // single-page apps (Workday) draw the form after "load"
 export const COMPANY_MAX_REPEATER_BLOCKS = { experience: 3, education: 2 };
+export const COMPANY_CAPTCHA_WAIT_MS = 3 * 60_000;     // you solve a captcha / human check; the run waits this long, then Review
+export const COMPANY_FIX_TRIES = 2;                // the site refused Submit / Next: fix the named boxes and try again this often
 export const COMPANY_AI_MAX_OPTIONS = 40;          // longer option lists (countries) are cut for the prompt
 export const DUPLICATE_LOOKBACK_DAYS = 60;         // same company + title applied within this many days = duplicate
 

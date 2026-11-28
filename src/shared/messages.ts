@@ -218,6 +218,7 @@ export const companyFormSchema = z.object({
   addButtons: z.array(z.object({ key: z.string(), kind: z.enum(['experience', 'education']), blocks: z.number() })),
   errors: z.array(z.string()),
   captcha: z.boolean(),         // a captcha you must solve is visible (a form page can still be filled)
+  captchaSolved: z.boolean(),   // its answer token is filled in (you ticked / solved it)
   successText: z.string(),      // the heading that proved success (saved on the job)
   pageText: z.string(),         // job description text on a job page (to keep a better description)
   signature: z.string(),
