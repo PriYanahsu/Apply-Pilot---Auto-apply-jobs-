@@ -127,11 +127,13 @@ async function upload(field: CompanyField, fileName: string, dataUrl: string, wh
  * Resume and cover-letter FILE boxes. Which is which: the label, the section ("Resume/CV", "Cover Letter") or the
  * HTML names - and a file box named neither ("Attach", "Upload file") is the resume when it is the first one.
  */
-async function fillFile(field: CompanyField, ctx: PageContext, firstPlainFile: boolean): Promise<UnansweredQuestion | 'uploaded' | null> {
+async function fillFile(field: CompanyField, ctx: PageContext, firstPlainFile: boolean, resumeDone: boolean): Promise<UnansweredQuestion | 'uploaded' | null> {
   if (field.value.length > 0 && field.error === '') return null;
   const describe = `${field.label} ${field.section} ${field.hints}`;
   const isCoverLetter = COVER_LETTER_LABEL.test(describe);
   const isResume = !isCoverLetter && (RESUME_LABEL.test(describe) || firstPlainFile);
+  // Some sites have two file boxes for the same resume (drop zone + button): one upload is enough.
+  if (isResume && resumeDone) return null;
   if (isResume) {
     if (!ctx.settings.resumeFileData) {
       await log(ctx.step, 'No resume FILE saved - upload your resume PDF again in Setup so ApplyPilot can attach it to company forms', { jobId: ctx.job.jobId, level: 'warn' });
@@ -343,10 +345,13 @@ export async function fillCompanyPage(
   let uploaded = false;
   const files = form.fields.filter((item) => item.kind === 'resume');
   const firstPlain = files.find((item) => !COVER_LETTER_LABEL.test(`${item.label} ${item.section} ${item.hints}`) && !OTHER_FILE_LABEL.test(`${item.label} ${item.section}`));
+  let resumeDone = false;
   for (const field of files) {
-    const result = await fillFile(field, ctx, field === firstPlain);
-    if (result === 'uploaded') uploaded = true;
-    else if (result) return result;
+    const result = await fillFile(field, ctx, field === firstPlain, resumeDone);
+    if (result === 'uploaded') {
+      uploaded = true;
+      resumeDone ||= !COVER_LETTER_LABEL.test(`${field.label} ${field.section} ${field.hints}`);
+    } else if (result) return result;
   }
   // Read again: the site may have filled name / email from the resume, and those answers stay.
   if (uploaded) form = await readForm(ctx);

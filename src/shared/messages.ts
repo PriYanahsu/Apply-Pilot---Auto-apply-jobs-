@@ -138,6 +138,7 @@ export type LinkedInCommand =
 export type CompanyCommand =
   | { type: 'PING' }
   | { type: 'CO_READ_FORM' }
+  | { type: 'CO_DESCRIBE_PAGE' }
   | { type: 'CO_WAIT_READY'; timeoutMs: number }
   | { type: 'CO_FILL_FIELD'; key: string; kind: CompanyField['kind']; answer: string[] }
   | { type: 'CO_READ_OPTIONS'; key: string }
@@ -230,6 +231,7 @@ export const optionsSchema = z.object({ options: z.array(z.string()) });
 export const acpLinkSchema = z.object({ url: z.string(), from: z.string() });
 export const jobApiLinkSchema = z.object({ url: z.string(), answer: z.string() });
 export const openedAddressSchema = z.object({ url: z.string() });
+export const pageDescriptionSchema = z.object({ text: z.string() });
 export const applyClickSchema = z.object({ clicked: z.boolean(), href: z.string(), opensNewTab: z.boolean(), text: z.string() });
 
 export const primaryClickSchema = z.object({ action: z.enum(['submit', 'review', 'next', 'none']), clicked: z.boolean() });

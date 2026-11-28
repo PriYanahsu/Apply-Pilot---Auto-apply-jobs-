@@ -115,7 +115,7 @@ export async function buildDebugReport(platform: Platform): Promise<string> {
 }
 
 const COMPANY_REPORT_LOG_LINES = 120;
-const COMPANY_REPORT_SNAPSHOTS = 3;
+const COMPANY_REPORT_SNAPSHOTS = 5;
 const COMPANY_LOG_STEPS = new Set(['company-apply', '8-link-form', 'pipeline']);
 
 /**

@@ -10,6 +10,7 @@ import {
   clickAddButton, clickApplyControl, clickCompanyPrimary, fillCompanyField, readFieldOptions, uploadCompanyResume, waitForCompanyFormChange, waitForPageReady,
 } from '../company/applyActions';
 import { KNOWN_ATS_MATCH_PATTERNS } from '../company/adapters';
+import { describeCompanyPage } from '../company/describePage';
 import { readCompanyForm } from '../company/readApplyForm';
 import { SNAPSHOT_HTML_MAX_CHARS } from '../config';
 import type { CodedError } from '../naukri/domHelpers';
@@ -56,6 +57,7 @@ async function runCommand(command: CompanyCommand): Promise<unknown> {
   switch (command.type) {
     case 'PING': return { url: location.href };
     case 'CO_READ_FORM': return readCompanyForm(document, location.href);
+    case 'CO_DESCRIBE_PAGE': return { text: describeCompanyPage(document, location.href) };
     case 'CO_WAIT_READY': return waitForPageReady(command.timeoutMs);
     case 'CO_FILL_FIELD': return fillCompanyField(command.key, command.kind, command.answer);
     case 'CO_READ_OPTIONS': return readFieldOptions(command.key);

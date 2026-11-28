@@ -100,6 +100,9 @@ export function classifyPage({ doc, href, fields, hasPrimary, adapter }: Classif
   if (heading || (SUCCESS_PATH.test(href) && questions.length === 0)) return result('success', '', heading || href);
 
   const text = readPageText(doc);
+  // A confirmation written in a paragraph, not a heading - only on a page with no questions and no "Apply".
+  const bodySuccess = questions.length === 0 ? SUCCESS_TEXT.exec(text.slice(0, 3_000)) : null;
+  if (bodySuccess && !findApplyControl(doc, adapter)) return result('success', '', bodySuccess[0]);
   if (questions.length === 0 && (visibleCaptcha(doc) || CAPTCHA_TEXT.test(text.slice(0, 2_000)))) return result('captcha', 'captcha');
   if (looksLikeOtp(doc, questions.length)) return result('otp', 'otp');
   const password = deepQueryAll<HTMLInputElement>(doc, 'input[type="password"]').find(isVisible);
@@ -109,6 +112,8 @@ export function classifyPage({ doc, href, fields, hasPrimary, adapter }: Classif
   const titleText = cleanText(`${doc.title} ${deepQueryAll(doc, 'h1, h2').slice(0, 4).map((element) => element.textContent).join(' ')}`);
   if (questions.length === 0 && CLOSED_TEXT.test(`${titleText} ${text.slice(0, 1_500)}`)) return result('closed');
 
+  // Account-first systems (Workday...): an email box with "Create Account" / "Sign In" and no Next under it.
+  if (adapter?.needsAccount && questions.length <= 2 && !hasPrimary && findClickableByText(doc, ['create account', 'sign in with email', 'sign in'])) return result('login', 'login');
   if (questions.length >= 2 || (questions.length >= 1 && hasPrimary) || (fields.some((field) => field.kind === 'resume') && hasPrimary)) return result('form');
   const apply = findApplyControl(doc, adapter);
   if (apply?.choice) return result('apply_choice');
