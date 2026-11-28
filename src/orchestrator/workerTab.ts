@@ -68,13 +68,16 @@ function waitForTabComplete(tabId: number): Promise<void> {
 export async function navigateWorkerTab(url: string): Promise<string> {
   const tabId = await getWorkerTabId();
   const loaded = waitForTabComplete(tabId);
+  // If the update itself fails (tab closed), `loaded` must not reject later with nobody listening.
+  loaded.catch((error) => console.log('[workerTab] load wait ended', url, error));
   await chrome.tabs.update(tabId, { url });
   try {
     await loaded;
   } catch (error) {
-    // LinkedIn keeps loading things forever; the page is usable long before "complete". Naukri keeps the strict check.
-    if (!url.includes('linkedin.com')) throw error;
-    console.log('[workerTab] LinkedIn page still loading after the timeout - continuing', error);
+    // LinkedIn and many company career sites keep loading things forever; the page is usable long before
+    // "complete". Naukri keeps the strict check.
+    if (new URL(url).hostname.endsWith('naukri.com')) throw error;
+    console.log('[workerTab] page still loading after the timeout - continuing', url, error);
   }
   // Naukri renders most content with JavaScript after the load event, so give it a human-like moment.
   await randomDelay(PAGE_SETTLE_DELAY_MS);
@@ -94,35 +97,41 @@ export async function getWorkerTabUrl(): Promise<string> {
 // Chrome's wording when the page navigated / reloaded while a command was still running.
 const PAGE_CHANGED_MESSAGES = ['message channel closed', 'receiving end does not exist', 'message port closed', 'back/forward cache'];
 
-async function sendMessageToTab(tabId: number, command: AnyContentCommand): Promise<CommandResult<unknown>> {
+async function sendMessageToTab(tabId: number, command: AnyContentCommand, frameId?: number): Promise<CommandResult<unknown>> {
   try {
-    return (await chrome.tabs.sendMessage(tabId, command)) as CommandResult<unknown>;
+    const reply = frameId === undefined ? await chrome.tabs.sendMessage(tabId, command) : await chrome.tabs.sendMessage(tabId, command, { frameId });
+    return reply as CommandResult<unknown>;
   } catch (error) {
     const text = String(error).toLowerCase();
     // Not a real failure: e.g. clicking Apply makes Naukri open a new page, which ends the old page's script.
     if (PAGE_CHANGED_MESSAGES.some((message) => text.includes(message))) {
-      throw makeError('PAGE_CHANGED', `The Naukri page changed while running ${command.type}`);
+      throw makeError('PAGE_CHANGED', `The page changed while running ${command.type}`);
     }
     throw error;
   }
 }
 
-async function sendRaw(tabId: number, command: AnyContentCommand, timeoutMs: number): Promise<CommandResult<unknown>> {
+async function sendRaw(tabId: number, command: AnyContentCommand, timeoutMs: number, frameId?: number): Promise<CommandResult<unknown>> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
   const timeout = new Promise<never>((_, reject) => {
-    setTimeout(() => reject(makeError('TIMEOUT', `Content script did not answer ${command.type} in ${timeoutMs} ms`)), timeoutMs);
+    timer = setTimeout(() => reject(makeError('TIMEOUT', `Content script did not answer ${command.type} in ${timeoutMs} ms`)), timeoutMs);
   });
-  return Promise.race([sendMessageToTab(tabId, command), timeout]);
+  try {
+    return await Promise.race([sendMessageToTab(tabId, command, frameId), timeout]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /** The content script loads a moment after the page; ping until it answers. */
-async function waitForContentScript(tabId: number): Promise<void> {
+async function waitForContentScript(tabId: number, frameId?: number): Promise<void> {
   for (let attempt = 1; attempt <= PING_ATTEMPTS; attempt += 1) {
     try {
-      const reply = await sendRaw(tabId, { type: 'PING' }, 2_000);
+      const reply = await sendRaw(tabId, { type: 'PING' }, 2_000, frameId);
       if (reply?.ok) return;
     } catch (error) {
       if (attempt === PING_ATTEMPTS) {
-        throw makeError('TIMEOUT', `Content script not responding on the Naukri tab: ${String(error)}`);
+        throw makeError('TIMEOUT', `Content script not responding on the worker tab: ${String(error)}`);
       }
     }
     await sleep(PING_RETRY_DELAY_MS);
@@ -132,15 +141,17 @@ async function waitForContentScript(tabId: number): Promise<void> {
 export interface SendContext {
   step: string;
   jobId?: string;
+  tabId?: number;   // default: the worker tab
+  frameId?: number; // default: every frame (Naukri / LinkedIn have one script per page)
 }
 
 /** Sends one command, validates the reply, saves a debug snapshot on failure, and throws a CodedError. */
 export async function sendToContent<T>(command: AnyContentCommand, schema: z.ZodType<T>, context: SendContext): Promise<T> {
-  const tabId = await getWorkerTabId();
-  await waitForContentScript(tabId);
+  const tabId = context.tabId ?? await getWorkerTabId();
+  await waitForContentScript(tabId, context.frameId);
   const commandTimeout = 'timeoutMs' in command ? command.timeoutMs + 5_000
     : command.type === 'ANSWER_CHATBOT' || command.type.startsWith('LI_') || command.type.startsWith('CO_') ? CHATBOT_ANSWER_TIMEOUT_MS : CONTENT_COMMAND_TIMEOUT_MS;
-  const reply = await sendRaw(tabId, command, commandTimeout);
+  const reply = await sendRaw(tabId, command, commandTimeout, context.frameId);
   if (!reply.ok) {
     if (reply.error.snapshot) {
       await db.debugSnapshots.add({

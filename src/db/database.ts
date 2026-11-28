@@ -64,6 +64,7 @@ export async function getSettings(): Promise<Settings> {
     skipWhenNaukriSaysNo: { ...DEFAULT_SETTINGS.skipWhenNaukriSaysNo, ...saved?.skipWhenNaukriSaysNo },
     linkedin: { ...DEFAULT_SETTINGS.linkedin, ...saved?.linkedin },
     profileEdits: { ...DEFAULT_SETTINGS.profileEdits, ...saved?.profileEdits },
+    externalApply: { ...DEFAULT_SETTINGS.externalApply, ...saved?.externalApply },
   };
 }
 

@@ -12,6 +12,14 @@ import {
 } from '../config';
 
 const restingUntil = new Map<string, number>();
+let cooldownsKey = '';
+
+/** Rest times belong to one API key (one Google project's quota): a different key starts with every model ready. */
+export function switchCooldownsToKey(apiKey: string): void {
+  if (apiKey === cooldownsKey) return;
+  cooldownsKey = apiKey;
+  restingUntil.clear();
+}
 
 export function isResting(model: string, now = Date.now()): boolean {
   return (restingUntil.get(model) ?? 0) > now;
@@ -46,6 +54,8 @@ export type FailureKind = 'rate_limit_day' | 'rate_limit_minute' | 'busy' | 'mis
 /** Reads the status code and error text Gemini sent back and decides what kind of failure it was. */
 export function classifyFailure(status: number, bodyText: string): FailureKind {
   if (/api key not valid|api_key_invalid|invalid api key|unregistered callers/i.test(bodyText)) return 'bad_key';
+  // 403 about the key's project (API not enabled, key restricted to other APIs): every model fails the same way.
+  if (status === 403 && /service_disabled|has not been used in project|is disabled|api_key_service_blocked|permission_denied/i.test(bodyText)) return 'bad_key';
   if (status === 429) return /per ?day|perday|daily/i.test(bodyText) ? 'rate_limit_day' : 'rate_limit_minute';
   if (status === 404) return 'missing_model';
   if (status === 401) return 'bad_key';

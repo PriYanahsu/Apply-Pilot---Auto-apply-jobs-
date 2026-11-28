@@ -13,6 +13,7 @@ import { Icon } from '../icons';
 import type { TabProps } from '../navigation';
 import { Button, EmptyState, Message } from '../ui';
 import JobCard from './jobs/JobCard';
+import { usePlatform } from '../usePlatform';
 
 const FILTERS: { label: string; statuses: JobStatus[] | 'all' }[] = [
   { label: 'All', statuses: 'all' },
@@ -32,8 +33,9 @@ function matchesFilter(job: Job, statuses: JobStatus[] | 'all'): boolean {
 }
 
 export default function JobsTab({ goTo }: TabProps) {
-  const platform = useLiveQuery(async () => (await getSettings()).platform) ?? 'naukri';
-  const jobs = useLiveQuery(async () => (await db.jobs.toArray()).filter((job) => jobPlatform(job) === platform), [platform]) ?? [];
+  const platform = usePlatform();
+  const loaded = useLiveQuery(async () => (await db.jobs.toArray()).filter((job) => jobPlatform(job) === platform), [platform]);
+  const jobs = loaded ?? [];
   const [filterLabel, setFilterLabel] = useState('All');
   const [search, setSearch] = useState('');
   const [sortBy, setSortBy] = useState<'score' | 'newest'>('score');
@@ -59,6 +61,7 @@ export default function JobsTab({ goTo }: TabProps) {
     }
   }
 
+  if (!loaded) return null; // still loading: show nothing rather than "No jobs yet" for a moment
   if (jobs.length === 0) {
     return <EmptyState icon="briefcase" title="No jobs yet" text='Run "Find only" or "Find & Apply" from the Run tab and jobs will appear here.'
       action={<Button kind="primary" size="sm" icon="play" onClick={() => goTo('Run')}>Go to Run</Button>} />;

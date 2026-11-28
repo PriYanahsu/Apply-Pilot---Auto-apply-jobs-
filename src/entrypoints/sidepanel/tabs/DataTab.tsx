@@ -7,11 +7,12 @@ import { useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { db, getSettings } from '../../../db/database';
 import { PLATFORM_NAMES } from '../platform';
+import { usePlatform } from '../usePlatform';
 import { clearAllData, clearJobHistoryData, exportAll, importAll, jobsToCsv } from '../../../db/exportImport';
 import { Button, Message, Section, Toggle, downloadFile } from '../ui';
 
 export default function DataTab() {
-  const platform = useLiveQuery(async () => (await getSettings()).platform) ?? 'naukri';
+  const platform = usePlatform();
   const [includeKey, setIncludeKey] = useState(false);
   const [message, setMessage] = useState({ text: '', kind: 'info' as 'info' | 'error' | 'success' });
   const stamp = new Date().toISOString().slice(0, 10);

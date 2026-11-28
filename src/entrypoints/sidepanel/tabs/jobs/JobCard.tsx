@@ -3,17 +3,21 @@
  * WHAT: One job as a card: match score, title, company, location, age, status, why, missing skills, actions.
  * CALLED BY: tabs/JobsTab.tsx
  */
-import { detectAts } from '../../../../company/hosts';
+import { useState } from 'react';
+import { adapterFor } from '../../../../company/adapters';
+import { classifyHost } from '../../../../company/hosts';
 import { AI_SCORE_WEIGHT, RULE_SCORE_WEIGHT } from '../../../../config';
 import { updateJob } from '../../../../db/database';
 import type { Job } from '../../../../db/types';
 import { Icon } from '../../icons';
 import { ScoreBadge, StatusBadge } from '../../ui';
+import { fillCurrentTab } from '../setup/ExternalApplySection';
 
 const CAN_APPLY_NOW = ['scored', 'queued', 'failed', 'needs_review'];
 
 function reasonFor(job: Job): { text: string; tone: string } | null {
   if (job.status === 'failed' && job.error) return { text: job.error, tone: 'text-red-600' };
+  if (job.status === 'external' && job.error) return { text: job.error, tone: 'text-purple-800' };
   if (job.status === 'needs_review' && job.error) return { text: job.error, tone: 'text-amber-700' };
   if (job.matchReason) return { text: job.matchReason, tone: 'text-slate-600' };
   if (job.filterReason) return { text: job.filterReason, tone: 'text-slate-500' };
@@ -47,6 +51,32 @@ function ScoreBreakdown({ job }: { job: Job }) {
   );
 }
 
+/** Where this company-site job stands: filled automatically, waiting for permission, or left for you. */
+function CompanySiteNote({ job }: { job: Job }) {
+  const [message, setMessage] = useState('');
+  const route = job.companyUrl ? classifyHost(job.companyUrl) : null;
+  const system = job.companyUrl ? adapterFor(job.companyUrl)?.label : undefined;
+  const text = !route ? 'The company link is read when the company-site step runs.'
+    : route.tier === 'adapter' ? `ApplyPilot fills this ${system} form after Naukri and LinkedIn applications finish.`
+      : route.tier === 'generic' ? `ApplyPilot's AI fills this form on ${route.host} after Naukri and LinkedIn applications finish.`
+        : 'This link is not an application form. Open it and apply yourself, then click Mark applied.';
+  async function fill() {
+    setMessage('Filling…');
+    try {
+      setMessage(await fillCurrentTab(job.jobId));
+    } catch (error) {
+      setMessage(String(error).replace(/^Error: /, ''));
+    }
+  }
+  return (
+    <div className="mt-2 rounded-lg bg-purple-50 px-2.5 py-1.5 text-[11px] text-purple-800">
+      <p>{text}</p>
+      <p className="mt-1">Applying yourself? Open the form, then <button className="font-semibold underline" onClick={fill}>Fill this page</button> and click Submit on the site.</p>
+      {message && <p className="mt-1 text-purple-900">{message}</p>}
+    </div>
+  );
+}
+
 export default function JobCard({ job, onApplyNow }: { job: Job; onApplyNow: () => void }) {
   const reason = reasonFor(job);
   const actionClass = 'inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium text-slate-600 hover:bg-slate-100 hover:text-slate-900';
@@ -75,17 +105,12 @@ export default function JobCard({ job, onApplyNow }: { job: Job; onApplyNow: () 
       {job.finalScore !== undefined && <ScoreBreakdown job={job} />}
       {job.appliedAt && job.status === 'applied' && <p className="mt-1.5 text-[11px] text-emerald-700">Applied {new Date(job.appliedAt).toLocaleString()}</p>}
 
-      {job.status === 'external' && (
-        <p className="mt-2 rounded-lg bg-purple-50 px-2.5 py-1.5 text-[11px] text-purple-800">
-          {job.companyUrl && detectAts(job.companyUrl)
-            ? <>ApplyPilot fills this {detectAts(job.companyUrl)} form after Naukri and LinkedIn applications finish.</>
-            : <>This company takes applications on its own website. Open it, apply, then click <b>Mark applied</b>.</>}
-        </p>
-      )}
+      {job.status === 'external' && <CompanySiteNote job={job} />}
+      {job.confirmation && job.status === 'applied' && <p className="mt-1 text-[11px] text-emerald-700">Company site confirmed: "{job.confirmation.text.slice(0, 100)}"</p>}
 
       <div className="mt-2 flex flex-wrap gap-0.5 border-t border-slate-100 pt-1.5">
         {job.status === 'external' ? (
-          <a href={job.url} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 rounded-md bg-purple-600 px-2 py-1 text-[11px] font-semibold text-white transition hover:bg-purple-100 hover:text-black">
+          <a href={job.companyUrl || job.url} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 rounded-md bg-purple-600 px-2 py-1 text-[11px] font-semibold text-white transition hover:bg-purple-100 hover:text-black">
             <Icon name="external" className="h-3 w-3" />Apply on company site
           </a>
         ) : (

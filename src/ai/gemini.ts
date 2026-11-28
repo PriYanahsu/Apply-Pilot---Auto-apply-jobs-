@@ -13,14 +13,14 @@
 import type { z } from 'zod';
 import {
   GEMINI_BASE_URL, GEMINI_BUSY_RETRY_DELAY_MS, GEMINI_MAX_WAIT_FOR_MODEL_MS, GEMINI_MAX_WAIT_ROUNDS,
-  GEMINI_TEMPERATURE, GEMINI_TIMEOUT_MS,
+  GEMINI_LONG_TIMEOUT_MS, GEMINI_TEMPERATURE, GEMINI_TIMEOUT_MS,
 } from '../config';
 import { db, getSettings } from '../db/database';
 import { makeError } from '../shared/errors';
 import { log } from '../shared/log';
 import { sleep } from '../shared/sleep';
 import {
-  classifyFailure, cooldownFor, describeRestingModels, isResting, msUntilAnyModelReady, restModel, type FailureKind,
+  classifyFailure, cooldownFor, describeRestingModels, isResting, msUntilAnyModelReady, restModel, switchCooldownsToKey, type FailureKind,
 } from './modelCooldowns';
 
 export interface GeminiPrompt<T> {
@@ -29,14 +29,15 @@ export interface GeminiPrompt<T> {
   user: string;
   responseSchema: object;  // Gemini's OpenAPI-style schema (must match zodSchema)
   zodSchema: z.ZodType<T, z.ZodTypeDef, unknown>; // input is unknown: schemas may fill defaults
+  long?: boolean; // a big prompt: allow GEMINI_LONG_TIMEOUT_MS instead of GEMINI_TIMEOUT_MS
 }
 
-type ModelAttempt = { ok: true; text: string } | { ok: false; status: number; bodyText: string };
+type ModelAttempt = { ok: true; text: string } | { ok: false; status: number; bodyText: string; timedOut?: boolean };
 
 /** One HTTP call to one model, with a timeout. Network errors and timeouts come back as status 0. */
-async function postToModel(apiKey: string, model: string, body: object): Promise<ModelAttempt> {
+async function postToModel(apiKey: string, model: string, body: object, timeoutMs: number = GEMINI_TIMEOUT_MS): Promise<ModelAttempt> {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), GEMINI_TIMEOUT_MS);
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const response = await fetch(`${GEMINI_BASE_URL}/${encodeURIComponent(model)}:generateContent`, {
       method: 'POST',
@@ -50,18 +51,22 @@ async function postToModel(apiKey: string, model: string, body: object): Promise
     const parts: { text?: string; thought?: boolean }[] = json?.candidates?.[0]?.content?.parts ?? [];
     return { ok: true, text: parts.filter((part) => !part.thought).map((part) => part.text ?? '').join('') };
   } catch (error) {
-    return { ok: false, status: 0, bodyText: `network/timeout: ${String(error)}` };
+    if (controller.signal.aborted) return { ok: false, status: 0, bodyText: `timeout: no answer in ${Math.round(timeoutMs / 1000)} s`, timedOut: true };
+    return { ok: false, status: 0, bodyText: `network: ${String(error)}` };
   } finally {
     clearTimeout(timer);
   }
 }
 
-/** Tries one model; a busy/network failure gets one quick retry before we give up on it. */
-async function tryModel(apiKey: string, model: string, body: object): Promise<ModelAttempt> {
-  const first = await postToModel(apiKey, model, body);
-  if (first.ok || classifyFailure(first.status, first.bodyText) !== 'busy') return first;
+/**
+ * Tries one model; a busy/network failure gets one quick retry before we give up on it.
+ * A timeout is NOT retried: the same model would just be slow again, so the next model is tried at once.
+ */
+async function tryModel(apiKey: string, model: string, body: object, timeoutMs: number): Promise<ModelAttempt> {
+  const first = await postToModel(apiKey, model, body, timeoutMs);
+  if (first.ok || first.timedOut || classifyFailure(first.status, first.bodyText) !== 'busy') return first;
   await sleep(GEMINI_BUSY_RETRY_DELAY_MS);
-  return postToModel(apiKey, model, body);
+  return postToModel(apiKey, model, body, timeoutMs);
 }
 
 interface FallbackResult {
@@ -70,20 +75,22 @@ interface FallbackResult {
 }
 
 /** Walks the model list until one answers. Waits briefly if every model is only resting for a minute. */
-async function callWithFallback(apiKey: string, models: string[], body: object, promptName: string, jobId?: string): Promise<FallbackResult> {
+async function callWithFallback(apiKey: string, models: string[], body: object, promptName: string, jobId?: string, timeoutMs: number = GEMINI_TIMEOUT_MS): Promise<FallbackResult> {
   const failureKinds: FailureKind[] = [];
+  switchCooldownsToKey(apiKey);
   for (let round = 0; round <= GEMINI_MAX_WAIT_ROUNDS; round += 1) {
     for (const model of models) {
       if (isResting(model)) continue;
-      const attempt = await tryModel(apiKey, model, body);
+      const attempt = await tryModel(apiKey, model, body, timeoutMs);
       if (attempt.ok) return { text: attempt.text, model };
 
       const kind = classifyFailure(attempt.status, attempt.bodyText);
-      if (kind === 'bad_key') throw makeError('GEMINI_HTTP', `Gemini rejected the API key (HTTP ${attempt.status}). Check it in the Setup tab.`);
+      if (kind === 'bad_key') throw makeError('GEMINI_HTTP', `Gemini rejected the API key (HTTP ${attempt.status}): ${attempt.bodyText.slice(0, 160)}. Check the key (and that the Gemini API is enabled for its project) in the Setup tab.`);
       failureKinds.push(kind);
       const cooldownMs = cooldownFor(kind, attempt.bodyText);
       restModel(model, cooldownMs);
-      await log('gemini', `${promptName}: ${model} failed (${kind}, HTTP ${attempt.status}) - resting ${Math.ceil(cooldownMs / 1000)} s, trying next model`, { jobId, level: 'warn', data: attempt.bodyText.slice(0, 300) });
+      const why = attempt.timedOut ? 'too slow' : kind;
+      await log('gemini', `${promptName}: ${model} failed (${why}, HTTP ${attempt.status}) - resting ${Math.ceil(cooldownMs / 1000)} s, trying next model`, { jobId, level: 'warn', data: attempt.bodyText.slice(0, 300) });
     }
     const waitMs = msUntilAnyModelReady(models);
     if (waitMs > GEMINI_MAX_WAIT_FOR_MODEL_MS || round === GEMINI_MAX_WAIT_ROUNDS) break;
@@ -108,7 +115,8 @@ export async function askGemini<T>(prompt: GeminiPrompt<T>, jobId?: string): Pro
 
   // Invalid JSON gets exactly one more try (§7), then the caller marks the item failed.
   for (let validationAttempt = 1; validationAttempt <= 2; validationAttempt += 1) {
-    const { text, model } = await callWithFallback(settings.geminiApiKey, settings.geminiModels, body, prompt.promptName, jobId);
+    const timeoutMs = prompt.long ? GEMINI_LONG_TIMEOUT_MS : GEMINI_TIMEOUT_MS;
+    const { text, model } = await callWithFallback(settings.geminiApiKey, settings.geminiModels, body, prompt.promptName, jobId, timeoutMs);
     const result = prompt.zodSchema.safeParse(parseJson(text));
     if (settings.debugMode) await saveAiCall(prompt, model, text, result.success ? result.data : result.error.issues, jobId);
     if (result.success) return result.data;

@@ -13,6 +13,7 @@ import { PLATFORM_NAMES, platformLimits } from './platform';
 import { Icon, type IconName } from './icons';
 import type { TabName, TabProps } from './navigation';
 import { useSetupStatus } from './useSetupStatus';
+import { usePlatform } from './usePlatform';
 import SetupTab from './tabs/SetupTab';
 import RunTab from './tabs/RunTab';
 import JobsTab from './tabs/JobsTab';
@@ -35,7 +36,7 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<TabName>('Run');
   const [moreOpen, setMoreOpen] = useState(false);
   const setup = useSetupStatus();
-  const platform = useLiveQuery(async () => (await getSettings()).platform) ?? 'naukri';
+  const platform = usePlatform();
   const reviewCount = useLiveQuery(async () => (await db.jobs.where('status').equals('needs_review').toArray()).filter((job) => jobPlatform(job) === platform).length, [platform]) ?? 0;
   const ActiveComponent = TABS.find((tab) => tab.name === activeTab)?.component ?? RunTab;
 
@@ -118,7 +119,7 @@ function PlatformSwitch({ platform }: { platform: Platform }) {
 
 function AppHeader() {
   const settings = useLiveQuery(() => getSettings());
-  const platform = settings?.platform ?? 'naukri';
+  const platform = usePlatform();
   const appliedToday = useLiveQuery(() => countAppliedToday(platform), [platform], 0);
   const limits = settings ? platformLimits(settings) : null;
   const cap = limits?.dailyCap ?? 0;

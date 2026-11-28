@@ -19,7 +19,9 @@ export const ALLOWED_EXTERNAL_EXTENSION_IDS = ['iekojnopppjmofbmibgmdklpecpeecfo
 
 export const GEMINI_BASE_URL = 'https://generativelanguage.googleapis.com/v1beta/models';
 export const GEMINI_TEMPERATURE = 0.2;
-export const GEMINI_TIMEOUT_MS = 30_000;
+export const GEMINI_TIMEOUT_MS = 30_000;            // small prompts (one screening answer)
+export const GEMINI_LONG_TIMEOUT_MS = 90_000;       // big prompts (a batch of job descriptions, a whole form page):
+                                                    // "flash" models think for 40-70 s on these; 30 s cut them off (HTTP 0)
 // Fallback order: when a model hits its rate limit (or is down) the next one is used (ai/gemini.ts).
 // Highest free daily quota first (500/day), then the smarter 20/day models, then Gemma (14,400/day).
 // Check your limits at aistudio.google.com -> Rate limits; edit the list in the Setup tab.
@@ -43,7 +45,7 @@ export const GEMINI_BAD_REQUEST_COOLDOWN_MS = 10 * 60_000; // model rejected our
 export const GEMINI_MISSING_MODEL_COOLDOWN_MS = 24 * 60 * 60_000; // 404: model not available for this key
 export const GEMINI_MAX_WAIT_FOR_MODEL_MS = 70_000;       // all models resting? wait this long at most, then pause the run
 export const GEMINI_MAX_WAIT_ROUNDS = 3;
-export const GEMINI_SCORE_BATCH_SIZE = 8;
+export const GEMINI_SCORE_BATCH_SIZE = 5; // smaller batches answer faster and lose less when one fails
 export const JOB_DESCRIPTION_CHARS_FOR_SCORING = 2_500;
 export const RESUME_CHARS_FOR_ANSWERS = 6_000;
 // "Not found" answers are re-checked once with the WHOLE resume + Naukri + LinkedIn profiles (personal details
@@ -81,9 +83,9 @@ export const CHATBOT_ANSWER_TIMEOUT_MS = 45_000;            // ANSWER_CHATBOT ma
 
 export const MAX_TEXT_ANSWER_CHARS = 100;          // short questions: a few words (Naukri refused long typed answers, code 406)
 export const MAX_EXPLAIN_ANSWER_CHARS = 220;       // "describe / why / tell us about" questions: 1-2 sentences, never a paragraph
-export const MIN_ANSWER_CONFIDENCE = 0.5;            // free-text answers below this go to Review
-// Option questions (chips / radio / dropdown) accept the AI's best valid option at any confidence above 0:
-// picking the closest listed option can't invent anything.
+// Every AI screening answer (typed or a chosen option) needs this certainty, otherwise the job goes to Review (rule R5).
+// An option can state a fact too ("Do you have a valid work visa? Yes / No"), so options get no lower bar.
+export const MIN_ANSWER_CONFIDENCE = 0.7;
 export const FUZZY_QUESTION_MATCH_THRESHOLD = 0.85;
 export const DEAL_BREAKER_MAX_SCORE = 40;
 export const RULE_SCORE_WEIGHT = 0.35;
@@ -117,10 +119,15 @@ export const LINKEDIN_LONG_BREAK_MS = { min: 180_000, max: 360_000 };
 export const LINKEDIN_MAX_FORM_PAGES = 12;
 export const LINKEDIN_FORM_TIMEOUT_MS = 15_000;
 
-// Company sites (Greenhouse, Lever, Ashby) run after in-platform applies. Same human pause as a Naukri apply.
+// Company sites run after in-platform applies. Same human pause as a Naukri apply.
 export const COMPANY_DELAY_BETWEEN_APPLIES_MS = { min: 8_000, max: 15_000 };
-export const COMPANY_MAX_FORM_PAGES = 8;
+export const COMPANY_MAX_FORM_PAGES = 12;          // Workday / Oracle flows have 6-8 pages
+export const COMPANY_MAX_APPLY_CLICKS = 3;         // job page -> "Apply" -> "Apply manually" -> form
 export const COMPANY_FORM_TIMEOUT_MS = 12_000;
+export const COMPANY_PAGE_READY_TIMEOUT_MS = 15_000; // single-page apps (Workday) draw the form after "load"
+export const COMPANY_MAX_REPEATER_BLOCKS = { experience: 3, education: 2 };
+export const COMPANY_AI_MAX_OPTIONS = 40;          // longer option lists (countries) are cut for the prompt
+export const DUPLICATE_LOOKBACK_DAYS = 60;         // same company + title applied within this many days = duplicate
 
 export const DEFAULT_SETTINGS: Settings = {
   id: 'main',
@@ -150,4 +157,5 @@ export const DEFAULT_SETTINGS: Settings = {
   linkedin: { dryRun: true, minScore: 60, maxNewJobsPerRun: 50, maxAppliesPerRun: 10, dailyCap: 25, easyApplyOnly: false },
   factOverrides: {},
   profileEdits: { addedSkills: [], removedSkills: [] },
+  externalApply: { enabled: true, anySite: true, maxPerRun: 5, perHostDaily: 3, autoConsent: true, eeo: 'decline', coverLetter: '', aboutMe: '' },
 };

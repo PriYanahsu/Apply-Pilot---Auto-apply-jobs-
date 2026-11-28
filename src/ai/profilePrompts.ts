@@ -44,19 +44,36 @@ const resumeSchema = z.object({
   skills: skillListSchema,
   targetTitles: z.array(z.string()),
   searchKeywords: z.array(z.string()),
-  education: z.array(z.object({ degree: z.string(), field: z.string().nullable(), year: z.number().nullable() })),
-  // Optional so an older / smaller model that leaves them out still works.
+  education: z.array(z.object({
+    degree: z.string(), field: z.string().nullable(), year: z.number().nullable(),
+    // Optional so an older / smaller model that leaves them out still works.
+    institution: z.string().nullable().default(null), startYear: z.number().nullable().default(null), grade: z.string().nullable().default(null),
+  })),
   workHistory: z.array(z.object({
     title: z.string(), company: z.string(), start: z.string().nullable(), end: z.string().nullable(), skills: z.array(z.string()),
+    location: z.string().nullable().default(null), description: z.string().nullable().default(null),
   })).default([]),
   domains: z.array(z.string()).default([]),
   summary: z.string(),
+  // For company-website forms (all optional, null when the resume does not say).
+  firstName: z.string().nullable().default(null),
+  lastName: z.string().nullable().default(null),
+  linkedinUrl: z.string().nullable().default(null),
+  githubUrl: z.string().nullable().default(null),
+  portfolioUrl: z.string().nullable().default(null),
+  city: z.string().nullable().default(null),
+  state: z.string().nullable().default(null),
+  postalCode: z.string().nullable().default(null),
+  country: z.string().nullable().default(null),
+  certifications: z.array(z.string()).default([]),
+  languages: z.array(z.string()).default([]),
 });
 export type ParsedResume = z.infer<typeof resumeSchema>;
 
 export function resumeParserPrompt(resumeText: string): GeminiPrompt<ParsedResume> {
   return {
     promptName: 'P1-resume',
+    long: true,
     system: `You extract structured data from resumes. ${NO_GUESSING}`,
     user: `Extract from the resume below:
 - name, email, phone, currentLocation (city), currentTitle
@@ -67,13 +84,18 @@ export function resumeParserPrompt(resumeText: string): GeminiPrompt<ParsedResum
   years only when the resume states it ("5 years of Java"); otherwise null (it is computed from workHistory).
   Use the common name ("React", not "React.js Library"); one entry per skill.
 - workHistory: every job, newest first: {title, company, start "YYYY-MM"|null, end "YYYY-MM"|"present"|null,
-  skills: the skills/tools the resume says were used IN THAT JOB (from its bullets / tech stack)}.
+  skills: the skills/tools the resume says were used IN THAT JOB (from its bullets / tech stack),
+  location (city)|null, description: 1-2 factual sentences from that job's bullets|null}.
   Internships count. A month that is not written -> use "-01" (e.g. "2021" -> "2021-01").
 - domains: industries / business domains worked in (e.g. "Fintech", "E-commerce", "Healthcare"), max 5
 - targetTitles: 3-5 job titles this person is realistically qualified for today, matching their seniority
   (e.g. 1 yr experience -> no "Senior" / "Lead" titles)
 - searchKeywords: 3-5 job-board search phrases (2-3 words each), the role names recruiters actually post
-- education: list of {degree, field, year|null}
+- education: list of {degree, field, year (end / graduation year)|null, institution|null, startYear|null,
+  grade (as written, e.g. "8.2 CGPA", "76%")|null}, newest first; include 12th / 10th if listed
+- firstName, lastName (from the name as written), linkedinUrl, githubUrl, portfolioUrl (full URLs as written),
+  city, state, postalCode, country (from the address / contact line) - null when not written
+- certifications (names), languages (spoken languages) - empty lists when none
 - summary: 3 factual sentences
 
 RESUME:
@@ -85,17 +107,31 @@ RESUME:
         skills: skillListResponse,
         targetTitles: { type: 'ARRAY', items: { type: 'STRING' } },
         searchKeywords: { type: 'ARRAY', items: { type: 'STRING' } },
-        education: { type: 'ARRAY', items: { type: 'OBJECT', properties: { degree: { type: 'STRING' }, field: nullableString, year: nullableNumber }, required: ['degree', 'field', 'year'] } },
+        education: {
+          type: 'ARRAY',
+          items: {
+            type: 'OBJECT',
+            properties: { degree: { type: 'STRING' }, field: nullableString, year: nullableNumber, institution: nullableString, startYear: nullableNumber, grade: nullableString },
+            required: ['degree', 'field', 'year'],
+          },
+        },
         workHistory: {
           type: 'ARRAY',
           items: {
             type: 'OBJECT',
-            properties: { title: { type: 'STRING' }, company: { type: 'STRING' }, start: nullableString, end: nullableString, skills: { type: 'ARRAY', items: { type: 'STRING' } } },
+            properties: {
+              title: { type: 'STRING' }, company: { type: 'STRING' }, start: nullableString, end: nullableString, skills: { type: 'ARRAY', items: { type: 'STRING' } },
+              location: nullableString, description: nullableString,
+            },
             required: ['title', 'company', 'start', 'end', 'skills'],
           },
         },
         domains: { type: 'ARRAY', items: { type: 'STRING' } },
         summary: { type: 'STRING' },
+        firstName: nullableString, lastName: nullableString, linkedinUrl: nullableString, githubUrl: nullableString, portfolioUrl: nullableString,
+        city: nullableString, state: nullableString, postalCode: nullableString, country: nullableString,
+        certifications: { type: 'ARRAY', items: { type: 'STRING' } },
+        languages: { type: 'ARRAY', items: { type: 'STRING' } },
       },
       required: ['name', 'email', 'currentTitle', ...Object.keys(personalResponse), 'skills', 'workHistory', 'domains', 'targetTitles', 'searchKeywords', 'education', 'summary'],
     },

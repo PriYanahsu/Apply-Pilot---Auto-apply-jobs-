@@ -31,12 +31,25 @@ export interface NewRunOptions {
 
 /** Creates a run row. Only one run at a time. */
 export async function createRun(options: NewRunOptions): Promise<number> {
-  const active = await getActiveRun();
-  if (active) throw makeError('UNKNOWN', `Run #${active.id} is already ${active.state}. Stop it first.`);
-  return db.runs.add({
-    startedAt: new Date().toISOString(), mode: options.mode, platform: options.platform ?? 'naukri', chainNext: options.chainNext, steps: options.steps, stepIndex: 0,
-    state: 'running', searchCursor: 0, maxApplies: options.maxApplies, targetJobId: options.targetJobId,
-    stopRequested: false, counters: { ...EMPTY_COUNTERS },
+  // One transaction: a double click or the daily alarm firing at the same moment can't create two runs.
+  return db.transaction('rw', db.runs, async () => {
+    const active = await getActiveRun();
+    if (active) throw makeError('UNKNOWN', `Run #${active.id} is already ${active.state}. Stop it first.`);
+    return db.runs.add({
+      startedAt: new Date().toISOString(), mode: options.mode, platform: options.platform ?? 'naukri', chainNext: options.chainNext, steps: options.steps, stepIndex: 0,
+      state: 'running', searchCursor: 0, maxApplies: options.maxApplies, targetJobId: options.targetJobId,
+      stopRequested: false, counters: { ...EMPTY_COUNTERS },
+    });
+  });
+}
+
+/** "Run both": true exactly once per finished run, even when the run's end and a keep-alive tick race. */
+export async function claimChainStart(runId: number): Promise<boolean> {
+  return db.transaction('rw', db.runs, async () => {
+    const run = await db.runs.get(runId);
+    if (!run || run.chainStarted) return false;
+    await db.runs.update(runId, { chainStarted: true });
+    return true;
   });
 }
 

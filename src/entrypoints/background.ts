@@ -6,14 +6,16 @@
  * IF IT BREAKS: chrome://extensions -> ApplyPilot -> "service worker" link opens its console.
  */
 import { defineBackground } from 'wxt/utils/define-background';
-import { testGeminiModels } from '../ai/gemini';
+import { askGemini, testGeminiModels } from '../ai/gemini';
+import { profileTextPrompt } from '../ai/prompts';
 import { appendCompanyStep } from '../company/hosts';
 import { ALLOWED_EXTERNAL_EXTENSION_IDS, DAILY_RUN_ALARM_NAME, KEEP_ALIVE_ALARM_NAME, PROFILE_MAX_AGE_HOURS } from '../config';
-import { db, getProfile, getSettings, jobPlatform, updateJob } from '../db/database';
+import { db, getEffectiveFacts, getProfile, getSettings, jobPlatform, updateJob } from '../db/database';
 import type { Platform, Run, StepName } from '../db/types';
 import { isExecuting, onRunFinished, runPipeline } from '../orchestrator/runPipeline';
-import { createRun, getActiveRun, updateRun } from '../orchestrator/runState';
+import { claimChainStart, createRun, getActiveRun, updateRun } from '../orchestrator/runState';
 import { clearUnfinishedWork } from '../db/exportImport';
+import { assistFillTab } from '../steps/company/assistFill';
 import { errorMessage, makeError } from '../shared/errors';
 import { log } from '../shared/log';
 import type { CommandResult, ExternalCommand, ExternalRunStatus, PanelCommand, RunMode } from '../shared/messages';
@@ -40,12 +42,12 @@ export default defineBackground(() => {
   onRunFinished(startChainedRun);
 
   chrome.alarms.onAlarm.addListener((alarm) => {
-    if (alarm.name === KEEP_ALIVE_ALARM_NAME) resumeActiveRun('keep-alive tick');
-    if (alarm.name === DAILY_RUN_ALARM_NAME) startDailyRun();
+    if (alarm.name === KEEP_ALIVE_ALARM_NAME) resumeActiveRun('keep-alive tick').catch(logBackgroundError('keep-alive'));
+    if (alarm.name === DAILY_RUN_ALARM_NAME) startDailyRun().catch(logBackgroundError('daily run'));
   });
 
   // Service worker just (re)started: continue any run that was interrupted (rule R8).
-  resumeActiveRun('service worker started');
+  resumeActiveRun('service worker started').catch(logBackgroundError('startup resume'));
 });
 
 async function handlePanelCommand(command: PanelCommand): Promise<CommandResult<unknown>> {
@@ -70,7 +72,17 @@ async function runPanelCommand(command: PanelCommand): Promise<unknown> {
     case 'TEST_GEMINI': return testGeminiModels(command.apiKey, command.models);
     case 'UPDATE_DAILY_ALARM': return updateDailyAlarm();
     case 'START_FRESH': return startFresh(command.platform);
+    case 'ASSIST_FILL_TAB': return assistFillTab(command.tabId, command.jobId);
+    case 'WRITE_PROFILE_TEXT': return writeProfileText(command.kind, command.aboutMe);
   }
+}
+
+/** Setup "Write with AI": your About me / cover-letter template from your resume and details. You edit it before saving. */
+async function writeProfileText(kind: 'aboutMe' | 'coverLetter', aboutMe: string): Promise<string> {
+  const profile = await getProfile();
+  if (!profile) throw makeError('SETUP_MISSING', 'Read your resume and profile in Setup first, so the AI has something to write from.');
+  const settings = await getSettings();
+  return askGemini(profileTextPrompt(kind, getEffectiveFacts(settings, profile, settings.platform), profile, aboutMe));
 }
 
 async function handleExternalCommand(command: ExternalCommand): Promise<CommandResult<unknown>> {
@@ -161,9 +173,22 @@ async function startBoth(): Promise<number> {
   return startNewRun('both', appendCompanyStep(await stepsForMode('full', 'naukri'), true), { platform: 'naukri', chainNext: 'linkedin' });
 }
 
+/** For promises nobody awaits (alarms, startup, a run started in the background): errors are logged, never lost. */
+function logBackgroundError(what: string): (error: unknown) => void {
+  return (error) => {
+    console.error(`[background] ${what} failed`, error);
+    log('background', `${what} failed: ${errorMessage(error)}`, { level: 'error' }).catch((logError) => console.error('[background] could not log', logError));
+  };
+}
+
+/** Starts the pipeline without waiting for it: the side panel gets the run id right away and watches the DB. */
+function startPipeline(runId: number): void {
+  runPipeline(runId).catch(logBackgroundError(`run #${runId}`));
+}
+
 async function startChainedRun(finished: Run): Promise<void> {
-  if (!finished.id || !finished.chainNext || finished.chainStarted) return;
-  await updateRun(finished.id, { chainStarted: true });
+  if (!finished.id || !finished.chainNext) return;
+  if (!(await claimChainStart(finished.id))) return; // already started by the other path
   if (finished.state === 'stopped') {
     await log('background', `Run both: ${finished.chainNext} not started because the run was stopped`);
     return;
@@ -180,16 +205,20 @@ async function startNewRun(mode: string, steps: StepName[], extra: { maxApplies?
   const platform = extra.platform ?? (steps.some((step) => step.startsWith('LI_')) ? 'linkedin' : 'naukri');
   const runId = await createRun({ mode, steps, ...extra, platform });
   await log('background', `Started run #${runId} (${mode}): ${steps.join(' -> ')}`);
-  runPipeline(runId); // not awaited: the side panel gets the run id right away and watches progress in the DB
+  startPipeline(runId);
   return runId;
 }
 
 /** Debug "Apply 1 job", or Jobs tab "Apply now" on one job (still subject to every safety check). */
 async function applyOneJob(jobId?: string): Promise<number> {
+  // Checked BEFORE the job is queued: otherwise a refused "Apply now" would still slip the job into the active run.
+  const active = await getActiveRun();
+  if (active) throw makeError('UNKNOWN', `Run #${active.id} is already ${active.state}. Stop it first.`);
   if (jobId) {
     const job = await db.jobs.get(jobId);
     const settings = await getSettings();
     if (!job) throw makeError('UNKNOWN', `Job ${jobId} not found`);
+    if (job.status === 'applied' || job.appliedAt) throw makeError('UNKNOWN', `Job ${jobId} is already applied.`);
     const minScore = jobPlatform(job) === 'linkedin' ? settings.linkedin.minScore : settings.minScore;
     if ((job.finalScore ?? 0) < minScore) throw makeError('UNKNOWN', `Job score ${job.finalScore ?? 'none'} is below your minimum ${minScore}; it was not scored as a match.`);
     await updateJob(jobId, { status: 'queued', lastDryRunId: undefined });
@@ -230,7 +259,7 @@ async function resumeRun(): Promise<void> {
   if (!run?.id || run.state !== 'paused') throw makeError('UNKNOWN', 'There is no paused run to resume');
   await updateRun(run.id, { state: 'running', pauseReason: undefined });
   await log('background', `Resumed run #${run.id}`);
-  runPipeline(run.id);
+  startPipeline(run.id);
 }
 
 /** Goes through the normal run queue, so it never shares the Naukri tab with a running job. */
@@ -252,7 +281,7 @@ async function resumeActiveRun(why: string): Promise<void> {
   }
   if (run.state !== 'running' || isExecuting()) return;
   await log('background', `Resuming run #${run.id} (${why}) at step ${run.steps[run.stepIndex] ?? 'end'}`);
-  runPipeline(run.id);
+  startPipeline(run.id);
 }
 
 async function startDailyRun(): Promise<void> {

@@ -5,6 +5,7 @@
  * CALLED BY: sidepanel tabs DataTab.tsx and DebugTab.tsx
  */
 import { z } from 'zod';
+import { companyHostReport } from '../company/policy';
 import { DEBUG_REPORT_LOG_LINES } from '../config';
 import { db, getSettings, jobPlatform } from './database';
 import { inScope, logScope, runPlatforms } from './platformScope';
@@ -48,11 +49,14 @@ export async function importAll(jsonText: string): Promise<string> {
 }
 
 // Finished outcomes are kept: they are your history and stop the same job being applied to twice.
-const KEEP_ON_START_FRESH = new Set(['applied', 'already_applied', 'external']);
+// Jobs you skipped and jobs waiting for your answer are kept too: deleting them would let the next search
+// find them again as new - a skipped job could then be applied to, and your Review list would vanish.
+const KEEP_ON_START_FRESH = new Set(['applied', 'already_applied', 'external', 'needs_review']);
+const SKIPPED_BY_YOU = 'Skipped by you';
 
 /** "Start fresh": drops one site's unfinished jobs and today's search memory, so the next run starts from zero. */
 export async function clearUnfinishedWork(platform: Platform): Promise<number> {
-  const unfinished = (await db.jobs.toArray()).filter((job) => jobPlatform(job) === platform && !KEEP_ON_START_FRESH.has(job.status));
+  const unfinished = (await db.jobs.toArray()).filter((job) => jobPlatform(job) === platform && !KEEP_ON_START_FRESH.has(job.status) && job.filterReason !== SKIPPED_BY_YOU);
   const searchKeys = (await db.searchLog.toArray()).filter((entry) => entry.keyword.startsWith('li:') === (platform === 'linkedin')).map((entry) => entry.key);
   await db.jobs.bulkDelete(unfinished.map((job) => job.jobId));
   await db.searchLog.bulkDelete(searchKeys);
@@ -84,7 +88,7 @@ function csvCell(value: unknown): string {
 }
 
 export function jobsToCsv(jobs: Job[]): string {
-  const columns: (keyof Job)[] = ['jobId', 'status', 'finalScore', 'ruleScore', 'aiScore', 'title', 'company', 'location', 'experienceText', 'postedText', 'postedAt', 'appliedAt', 'matchReason', 'missingSkills', 'filterReason', 'error', 'url'];
+  const columns: (keyof Job)[] = ['jobId', 'status', 'finalScore', 'ruleScore', 'aiScore', 'title', 'company', 'location', 'experienceText', 'postedText', 'postedAt', 'appliedAt', 'matchReason', 'missingSkills', 'filterReason', 'error', 'url', 'companyUrl', 'companyHost', 'atsName'];
   const rows = jobs.map((job) => columns.map((column) => csvCell(job[column])).join(','));
   return [columns.join(','), ...rows].join('\n');
 }
@@ -95,6 +99,7 @@ export async function buildDebugReport(platform: Platform): Promise<string> {
   const lastRun = (await db.runs.orderBy('id').reverse().toArray()).find((run) => (run.platform ?? 'naukri') === platform);
   const logs = (await db.logs.orderBy('id').reverse().limit(DEBUG_REPORT_LOG_LINES * 3).toArray()).filter((row) => inScope(logScope(row, runs), platform)).slice(0, DEBUG_REPORT_LOG_LINES);
   const failures = (await db.jobs.where('status').anyOf('failed', 'needs_review').toArray()).filter((job) => jobPlatform(job) === platform).slice(-20);
+  const companySites = companyHostReport(await db.jobs.toArray());
   const { geminiApiKey: _hidden, resumeText: _resume, resumeFileData: _resumeFile, ...safeSettings } = settings;
   const logLines = logs.reverse().map((row) => `[${row.ts.slice(11, 19)}] [${row.step}] ${row.level === 'info' ? '' : row.level.toUpperCase() + ' '}${row.message}${row.jobId ? ` (jobId=${row.jobId})` : ''}`);
   return [
@@ -105,5 +110,6 @@ export async function buildDebugReport(platform: Platform): Promise<string> {
     `## Last ${logLines.length} log lines`, '```', ...logLines, '```',
     '## Recent failures / needs review', '```json',
     JSON.stringify(failures.map((job) => ({ jobId: job.jobId, title: job.title, status: job.status, error: job.error, pendingQuestion: job.pendingQuestion })), null, 2), '```',
+    '## Company sites by website (all platforms)', '```json', JSON.stringify(companySites, null, 2), '```',
   ].join('\n');
 }

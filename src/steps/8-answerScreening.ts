@@ -8,6 +8,8 @@
  * RETURNS: { status: 'applied' | 'needs_review' | 'failed', reason, qa, pendingQuestion? }
  * IF IT BREAKS: wrong answers -> fix them in the Answers tab; stuck questions -> naukri/chatbot.ts selectors.
  */
+import { isSensitiveIdField } from '../company/fieldAnswers';
+import { fillChatbotLink } from './8-fillChatbotLink';
 import { askGemini } from '../ai/gemini';
 import { screeningAnswerPrompt } from '../ai/prompts';
 import {
@@ -15,7 +17,7 @@ import {
 } from '../config';
 import { db, getEffectiveFacts, jobPlatform, updateJob } from '../db/database';
 import type { CandidateProfile, Job, QaItem, Settings } from '../db/types';
-import { answerFromRules, bestOptionMatch, findSavedAnswer } from '../matching/answerRules';
+import { answerFromRules, bestOptionMatch, findSavedAnswer, asksForActionElsewhere } from '../matching/answerRules';
 import { CHATBOT_INTRO_TEXTS, isClosingMessage } from '../naukri/selectors';
 import { sendToContent } from '../orchestrator/workerTab';
 import { errorCode } from '../shared/errors';
@@ -29,7 +31,25 @@ export interface ScreeningResult {
   pendingQuestion?: Job['pendingQuestion'];
 }
 
-export type ResolvedAnswer = { answer: string[]; source: QaItem['source'] } | { problem: string };
+// formQa: the answers given on a recruiter's linked form (8-fillChatbotLink.ts), kept with the job's Q&A.
+export type ResolvedAnswer = { answer: string[]; source: QaItem['source']; formQa?: QaItem[] } | { problem: string };
+
+// What the chatbot is told once the linked form really was submitted: the first that is one of its options.
+const FORM_DONE_ANSWERS = ['Applied', 'Yes', 'Done', 'Submitted', 'Completed', 'Filled'];
+
+/**
+ * "Kindly apply in the link: https://forms.gle/..." - fill and submit that form first; only a confirmed
+ * submission lets the chatbot say "Applied". Anything else goes to Review with the reason.
+ */
+async function answerAfterLinkedForm(state: ChatbotState, job: Job, settings: Settings, profile: CandidateProfile): Promise<ResolvedAnswer> {
+  if (settings.answerMode === 'manual') return { problem: 'Manual mode: the recruiter asks you to fill a form at a link - do it, then answer in the Review tab' };
+  const form = await fillChatbotLink(state.question, job, settings, profile);
+  if (!form.done) return { problem: `The recruiter asks you to fill a form at a link. ${form.reason}` };
+  const choice = state.options.length === 0 ? 'Yes, I have filled and submitted the form.' : FORM_DONE_ANSWERS.map((answer) => bestOptionMatch(answer, state.options)).find(Boolean);
+  if (!choice) return { problem: `The linked form WAS submitted (${form.detail}), but none of the chatbot's choices says so: ${state.options.join(' / ')}` };
+  const formQa = form.qa.map((item) => ({ ...item, question: `[linked form] ${item.question}` }));
+  return { answer: [choice], source: 'rules', formQa };
+}
 
 /** "Describe / explain / why / tell us about / how did you..." questions get 1-2 sentences; everything else a few words. */
 export function needsExplanation(question: string): boolean {
@@ -45,12 +65,21 @@ export function shortenAnswer(answer: string, maxChars: number = MAX_TEXT_ANSWER
 }
 
 /** Every option answer must be one of the shown options; returns the exact option texts or null. */
-function validateAgainstOptions(answers: string[], options: string[]): string[] | null {
+export function validateAgainstOptions(answers: string[], options: string[]): string[] | null {
   const matched = answers.map((answer) => bestOptionMatch(answer, options));
   return matched.every((answer): answer is string => answer !== null && answer !== '') ? matched : null;
 }
 
-export async function resolveAnswer(state: ChatbotState, job: Job, settings: Settings, profile: CandidateProfile): Promise<ResolvedAnswer> {
+/**
+ * `openLinks`: only the Naukri / LinkedIn screening questions may open a recruiter's link. A question on a
+ * company form (or on the linked form itself) never opens another page.
+ */
+export async function resolveAnswer(state: ChatbotState, job: Job, settings: Settings, profile: CandidateProfile, openLinks = false): Promise<ResolvedAnswer> {
+  // Checked before saved answers too: "Applied" for last week's form link says nothing about this job's link.
+  if (asksForActionElsewhere(state.question)) {
+    if (openLinks) return answerAfterLinkedForm(state, job, settings, profile);
+    return { problem: 'The question asks you to do something outside this form (a link / portal). ApplyPilot will not claim you did - do it yourself, then answer.' };
+  }
   // Only answers YOU gave (Review / Answers tab) are reused. AI answers are written fresh for every job,
   // so an old, long or off-topic AI answer can never come back.
   const yourAnswers = (await db.answers.toArray()).filter((answer) => answer.source === 'user');
@@ -59,6 +88,8 @@ export async function resolveAnswer(state: ChatbotState, job: Job, settings: Set
   if (savedValid) return { answer: savedValid, source: 'memory' };
   // "I'll answer" mode: nothing is answered automatically - the question goes to the Review tab for you.
   if (settings.answerMode === 'manual') return { problem: 'Manual mode: waiting for your answer in the Review tab' };
+  // Aadhaar / PAN / passport / bank numbers and passwords are never filled by ApplyPilot, on any site.
+  if (isSensitiveIdField({ label: state.question, hints: '' })) return { problem: 'Asks for an ID number, bank detail or password - ApplyPilot never fills these. Answer it yourself.' };
 
   const platform = jobPlatform(job);
   const facts = getEffectiveFacts(settings, profile, platform);
@@ -75,7 +106,7 @@ export async function resolveAnswer(state: ChatbotState, job: Job, settings: Set
     otherProfileText, otherProfileSite: platform === 'linkedin' ? 'NAUKRI' : 'LINKEDIN', fullDetail,
   }), job.jobId);
   let gemini = await ask(state.question);
-  const notFound = state.options.length > 0 ? gemini.confidence <= 0 : gemini.confidence < MIN_ANSWER_CONFIDENCE;
+  const notFound = gemini.confidence < MIN_ANSWER_CONFIDENCE;
   if (notFound) {
     // Don't give up on the excerpt: re-check the WHOLE resume and BOTH site profiles once.
     await log('8-chatbot', `Not found in the excerpt - re-checking your full resume, Naukri and LinkedIn profiles: "${state.question}"`, { jobId: job.jobId });
@@ -88,9 +119,7 @@ export async function resolveAnswer(state: ChatbotState, job: Job, settings: Set
     gemini = await ask(`${state.question}\nIMPORTANT: your answer "${gemini.answer.join(', ')}" is not one of the OPTIONS. Reply with the closest option, copied exactly from OPTIONS.`, notFound);
     geminiValid = validateAgainstOptions(gemini.answer, state.options);
   }
-  // Choosing one of the listed options can't invent a fact, so any real choice is accepted there.
-  const tooUnsure = isOptionQuestion ? gemini.confidence <= 0 : gemini.confidence < MIN_ANSWER_CONFIDENCE;
-  if (tooUnsure) return { problem: `Not found in your resume, Naukri or LinkedIn profile (checked all three): ${gemini.basis}` };
+  if (gemini.confidence < MIN_ANSWER_CONFIDENCE) return { problem: `Not found in your resume, Naukri or LinkedIn profile (checked all three): ${gemini.basis}` };
   if (!geminiValid || geminiValid.length === 0) return { problem: `Gemini answer "${gemini.answer.join(', ')}" is not one of the options` };
 
   const maxChars = needsExplanation(state.question) ? MAX_EXPLAIN_ANSWER_CHARS : MAX_TEXT_ANSWER_CHARS;
@@ -169,8 +198,9 @@ export async function answerScreening(job: Job, settings: Settings, profile: Can
     // Re-read with "Load more" expanded so the AI sees every option, not just the first few chips.
     const withAllOptions = await readChatbot(job.jobId);
     if (withAllOptions.state === 'question' && withAllOptions.question === state.question) state = withAllOptions;
-    const resolved = await resolveAnswer(state, job, settings, profile);
+    const resolved = await resolveAnswer(state, job, settings, profile, true);
     if ('problem' in resolved) return { status: 'needs_review', reason: resolved.problem, qa, pendingQuestion };
+    if (resolved.formQa) qa.push(...resolved.formQa);
 
     const answerValue = allowsSeveralAnswers(state) ? resolved.answer : resolved.answer[0] ?? '';
     const typeText = state.options.length > 0 ? `${state.inputType}: ${state.options.join(' / ')}` : state.inputType;

@@ -70,8 +70,22 @@ function yearsForSkillQuestion(question: string, profile: CandidateProfile, fact
     // Without a per-skill number we can't be sure, so we fall through to Gemini / needs_review.
     return skill.years !== undefined ? formatNumber(skill.years) : null;
   }
-  if (/total|overall|relevant experience|how many years of experience/.test(lower)) return formatOptional(facts.totalExperienceYears);
+  if (/\b(total|overall)\b/.test(lower)) return formatOptional(facts.totalExperienceYears);
+  // "How many years of experience do you have in Kubernetes?" names a skill we have no number for:
+  // answering with TOTAL experience would invent a fact, so leave it to Gemini / Review.
+  const namesSomething = /\b(in|with|on|using|of)\s+(?!total\b|overall\b|this\b|the (same|relevant|required)\b|similar\b)[a-z]/.test(lower.replace(/years? of (work |professional )?experience/, ''));
+  if (/relevant experience|how many years of (work |professional )?experience/.test(lower) && !namesSomething) return formatOptional(facts.totalExperienceYears);
   return null;
+}
+
+// "Kindly apply in the link: https://forms.gle/...", "Have you filled the Google form?", "Register on our portal":
+// the recruiter wants something done OUTSIDE this application. ApplyPilot never opens such links, so any answer
+// ("Applied", "Yes") would be a false claim.
+const ACTION_ELSEWHERE = /https?:\/\/|\bwww\.|forms\.gle|bit\.ly|\b(apply|register|fill|complete|submit|sign up)\b[^.?]{0,40}\b(link|portal|url|website|google form)\b|\bhave you (already )?(applied|filled|registered|submitted|completed|uploaded)\b[^.?]{0,40}\b(link|form|portal|website|site)\b/i;
+
+/** True when the question asks you to do something on another site / form - only you can answer that. */
+export function asksForActionElsewhere(question: string): boolean {
+  return ACTION_ELSEWHERE.test(question);
 }
 
 // "Are you willing to relocate / comfortable with night shifts / ok to work from office / able to travel?"
@@ -107,8 +121,12 @@ export function bestOptionMatch(answer: string, options: string[]): string | nul
   const exact = options.find((option) => option.trim().toLowerCase() === clean);
   if (exact) return exact;
   if (/^(yes|no)\b/.test(clean)) {
-    const yesNo = options.find((option) => option.trim().toLowerCase().startsWith(clean.slice(0, clean.startsWith('yes') ? 3 : 2)));
+    // Whole word only: "No" must not pick "Not yet", "None of these" or "Notice period...".
+    const word = clean.startsWith('yes') ? 'yes' : 'no';
+    const yesNo = options.find((option) => new RegExp(`^${word}\\b`).test(option.trim().toLowerCase()));
     if (yesNo) return yesNo;
+    // A bare "Yes" / "No" with no Yes / No option: "contains" would pick "None of these" or "Yesterday".
+    if (clean === 'yes' || clean === 'no') return null;
   }
   const number = clean.match(/^(\d+(?:\.\d+)?)\s*(years?|yrs?)?$/)?.[1];
   if (number !== undefined) {

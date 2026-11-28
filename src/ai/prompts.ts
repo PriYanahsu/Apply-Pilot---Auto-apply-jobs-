@@ -2,13 +2,15 @@
  * FILE: ai/prompts.ts
  * WHAT: The three Gemini prompts from BUILD_PROMPT §7 as plain functions. Each returns the text,
  *       Gemini's responseSchema, and the matching Zod schema.
- *       P2 = job match scorer (batched), P3 = screening-question answerer. (P1 lives in ai/profilePrompts.ts.)
+ *       P2 = job match scorer (batched), P3 = screening-question answerer,
+ *       P4 = company-website form filler (every open question on one form page in one call),
+ *       P5 = writes your "About me" / cover-letter template for Setup (you edit it before saving). (P1 lives in ai/profilePrompts.ts.)
  * CALLED BY: steps/2-buildProfile.ts, steps/6-scoreJobs.ts, steps/8-applyToJob.ts
  * IF IT BREAKS: wrong scores -> tune P2's scoring guide; made-up answers -> tighten P3's rules.
  */
 import { z } from 'zod';
 import { JOB_DESCRIPTION_CHARS_FOR_SCORING, PROFILE_CHARS_FOR_RECHECK, RESUME_CHARS_FOR_ANSWERS } from '../config';
-import type { CandidateProfile, Facts, Job } from '../db/types';
+import type { CandidateProfile, EducationEntry, Facts, Job } from '../db/types';
 import { workHistoryText } from '../matching/workHistory';
 import type { GeminiPrompt } from './gemini';
 
@@ -47,6 +49,7 @@ export function jobScorerPrompt(profile: CandidateProfile, jobs: Job[]): GeminiP
   }));
   return {
     promptName: 'P2-score',
+    long: true,
     system: `You are a strict technical recruiter. You score how well a candidate fits each job, using ONLY evidence
 in the candidate's profile. Score honestly; a wrong application wastes the candidate's daily limit and reputation.
 
@@ -161,15 +164,19 @@ How to answer common question types (confidence >= 0.8 when you follow these):
   (dates of birth in the format the question asks, else DD/MM/YYYY).
 - Combined skills ("Java Selenium", "React with TypeScript") -> years of the jobs where those were used together;
   if only one part was used, the years of that part. Never "0" when any part is in the work history.
-- OPTION questions (chips / radio / dropdown): ALWAYS pick the option that best matches the candidate's resume,
+- OPTION questions (chips / radio / dropdown) about the resume: pick the option that best matches it,
   e.g. "In which domain have you worked?" with options [BPM, IT Services, Technology] -> the one closest to their
-  employers / projects. Never refuse an option question; confidence = how well the option fits.
+  employers / projects; confidence = how well the option fits.
+- Questions the resume and profiles CANNOT know -> confidence 0 unless CANDIDATE FACTS (incl. notes) state it:
+  things the candidate owns or has (own laptop / PC, vehicle, two-wheeler, driving licence, internet / Wi-Fi),
+  and anything done outside this application (applied on a link, filled a Google form, registered on a portal,
+  took a test). A "Yes" / "Applied" there would be a false claim made in the candidate's name.
   If the question asks for several ("which of the following... are you familiar with", "select all"), return
   EVERY option that matches the resume, each exactly as written.
 - Open text questions ("Tell us about yourself", "Why should we hire you?", "Describe a project") -> 1-2 short
   sentences from the resume, max 35 words. Never a paragraph.
-${input.autoAnswerPreferences ? '- Willingness / preference questions (relocate, shifts, work from office, travel, immediate joining, bond, background check) -> "Yes" unless the facts say otherwise.\n' : ''}- Only a PERSONAL NUMBER that is absent everywhere (e.g. exact current salary, notice days) gets confidence 0 -
-  never invent those. Everything else must be answered.`,
+${input.autoAnswerPreferences ? '- Willingness / preference questions (relocate, shifts, work from office, travel, immediate joining, bond, background check) -> "Yes" unless the facts say otherwise.\n' : ''}- A PERSONAL NUMBER that is absent everywhere (e.g. exact current salary, notice days) gets confidence 0 -
+  never invent those. Everything the facts, resume or profiles support must be answered.`,
     user: `CANDIDATE FACTS:
 ${JSON.stringify(input.facts)}
 PROFILE SKILLS (years of use where known): ${profileSkillsText(input.profile)}
@@ -190,5 +197,142 @@ Return JSON: { "answer": string[], "confidence": number (0-1), "basis": "which f
       required: ['answer', 'confidence', 'basis'],
     },
     zodSchema: answerSchema,
+    // The re-check sends the WHOLE resume and both profiles (up to ~60,000 characters): flash-lite needs more than
+    // 30 s for that, and cutting it off rests the 500/day model and spends the 20/day ones instead.
+    long: input.fullDetail === true,
+  };
+}
+
+// ---------------- P4: company-website form page ----------------
+const formAnswerSchema = z.object({
+  answers: z.array(z.object({
+    key: z.string(),
+    answer: z.array(z.string()),
+    confidence: z.number().min(0).max(1),
+    basis: z.string(),
+  })),
+});
+export type FormAnswers = z.infer<typeof formAnswerSchema>;
+
+export interface FormPromptField {
+  key: string;
+  label: string;
+  kind: string;
+  options: string[];
+  section: string;
+  required: boolean;
+  placeholder: string;
+  maxChars: number;
+}
+
+export interface FormPromptInput {
+  facts: Facts;
+  profile: CandidateProfile;
+  jobTitle: string;
+  company: string;
+  jobDescription: string;
+  fields: FormPromptField[];
+  autoAnswerPreferences: boolean;
+  aboutMe: string;
+  profileText: string;
+}
+
+function educationText(education: EducationEntry[] | undefined): string {
+  if (!education || education.length === 0) return 'not read';
+  return education.map((entry) => [entry.degree, entry.field, entry.institution, [entry.start, entry.end].filter(Boolean).join('-'), entry.grade].filter(Boolean).join(' | ')).join('\n');
+}
+
+export function formFillPrompt(input: FormPromptInput): GeminiPrompt<FormAnswers> {
+  return {
+    promptName: 'P4-form',
+    long: true,
+    system: `You fill a job application form on a company's website for a candidate. You get every open question on
+one page at once. Answer each from the candidate's facts, resume and profile. Never invent employers, degrees,
+dates, numbers, certifications or skills. Nobody reviews your answers before they are sent.
+
+Rules:
+- One entry per question key. If a fact is truly absent everywhere, return answer [] and confidence 0 - never guess
+  personal numbers (salary, notice days, dates, IDs, scores).
+- Option questions (select / custom_select / radio): copy ONE option exactly as written in OPTIONS (several only for
+  checkbox). Choosing the closest option to the resume is fine; confidence = how well it fits.
+- Numbers: digits only, in the unit the question asks ("12" for LPA, "1200000" for an annual amount in rupees).
+- Dates: in the format shown in PLACEHOLDER, else MM/YYYY.
+- Yes/No: "Yes" or "No". Willingness questions (relocate, shifts, travel, office, background check, immediate
+  joining) ${input.autoAnswerPreferences ? '-> "Yes" unless the facts say otherwise' : '-> only from the facts'}.
+- Free text: plain and professional, every skill / company / number you mention must be in the resume or profile.
+  Short questions: a few words. "Why this company / role", "tell us about yourself", "cover letter": 2-5 sentences
+  from the resume and the job, within MAX CHARS. No buzzwords, no brackets, no placeholders like [Company].
+- Questions about legal matters (criminal record, government employment, relatives at the company, non-compete):
+  answer only if the facts or profile state it; otherwise confidence 0.`,
+    user: `CANDIDATE FACTS: ${JSON.stringify(input.facts)}
+CURRENT TITLE: ${input.profile.currentTitle} | TOTAL EXPERIENCE: ${input.profile.totalExperienceYears} yrs
+SKILLS: ${profileSkillsText(input.profile)}
+WORK HISTORY (newest first):
+${workHistoryText(input.profile.workHistory)}
+EDUCATION:
+${educationText(input.profile.education)}
+CERTIFICATIONS: ${(input.profile.certifications ?? []).join(', ') || 'none listed'}
+${input.aboutMe ? `CANDIDATE'S OWN "ABOUT ME" (use it, shorten if needed): ${input.aboutMe}\n` : ''}RESUME (excerpt): ${input.profile.resumeText.slice(0, RESUME_CHARS_FOR_ANSWERS)}
+PROFILE (excerpt): ${input.profileText.slice(0, RESUME_CHARS_FOR_ANSWERS / 2)}
+
+JOB: ${input.jobTitle} at ${input.company}
+JOB DESCRIPTION (excerpt): ${input.jobDescription.slice(0, 1_500)}
+
+QUESTIONS:
+${JSON.stringify(input.fields)}
+
+Return JSON: { "answers": [ { "key": string, "answer": string[], "confidence": number (0-1), "basis": "which fact you used" } ] }`,
+    responseSchema: {
+      type: 'OBJECT',
+      properties: {
+        answers: {
+          type: 'ARRAY',
+          items: {
+            type: 'OBJECT',
+            properties: { key: { type: 'STRING' }, answer: { type: 'ARRAY', items: { type: 'STRING' } }, confidence: { type: 'NUMBER' }, basis: { type: 'STRING' } },
+            required: ['key', 'answer', 'confidence', 'basis'],
+          },
+        },
+      },
+      required: ['answers'],
+    },
+    zodSchema: formAnswerSchema,
+  };
+}
+
+// ---------------- P5: "About me" / cover-letter template for Setup ----------------
+const profileTextSchema = z.object({ text: z.string().min(1) });
+
+export type ProfileTextKind = 'aboutMe' | 'coverLetter';
+
+export function profileTextPrompt(kind: ProfileTextKind, facts: Facts, profile: CandidateProfile, aboutMe: string): GeminiPrompt<string> {
+  const task = kind === 'aboutMe'
+    ? `Write the candidate's "About me" for job applications: 3-4 sentences, first person, max 600 characters.
+Who they are (current title, years of experience), their strongest skills with where they used them, and one concrete
+result or project from the resume. Plain and confident.`
+    : `Write a cover-letter TEMPLATE the candidate reuses for every job: 3 short paragraphs, first person, max 1,400
+characters, starting "Dear Hiring Team at {company}," and ending "Regards," then the candidate's name.
+Use the placeholders {company} and {title} (exactly like that, with curly braces) wherever the company name and the
+job title belong - they are filled in per job. Paragraph 1: the role ({title}) and who they are. Paragraph 2: their
+most relevant skills and results, from the resume only. Paragraph 3: availability (notice period if known) and thanks.`;
+  return {
+    promptName: kind === 'aboutMe' ? 'P5-about-me' : 'P5-cover-letter',
+    system: `You write job-application text for a candidate. Use ONLY facts from their resume, work history, skills and
+details: never invent employers, numbers, degrees, tools or achievements. No buzzwords ("passionate", "synergy",
+"leverage"), no brackets or placeholders other than {company} and {title}.`,
+    user: `${task}
+
+CANDIDATE DETAILS: ${JSON.stringify(facts)}
+CURRENT TITLE: ${profile.currentTitle} | TOTAL EXPERIENCE: ${profile.totalExperienceYears} yrs
+SKILLS: ${profileSkillsText(profile)}
+WORK HISTORY (newest first):
+${workHistoryText(profile.workHistory)}
+EDUCATION:
+${educationText(profile.education)}
+${kind === 'coverLetter' && aboutMe ? `THEIR OWN "ABOUT ME": ${aboutMe}\n` : ''}RESUME: ${profile.resumeText.slice(0, RESUME_CHARS_FOR_ANSWERS)}
+
+Return JSON: { "text": string } (use \n between paragraphs)`,
+    responseSchema: { type: 'OBJECT', properties: { text: { type: 'STRING' } }, required: ['text'] },
+    zodSchema: profileTextSchema.transform((reply) => reply.text.trim()),
   };
 }

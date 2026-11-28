@@ -24,6 +24,8 @@ export const LI_SEL = {
   // One question block: componentkey="easyApplyFieldFocus_ea.q::37187271074::FIRST_NAME::firstName.validation"
   fieldBlock: ['[componentkey^="easyApplyFieldFocus"]', '.jobs-easy-apply-form-section__grouping', '.fb-dash-form-element', 'fieldset'],
   fieldError: ['[role="alert"]', '.artdeco-inline-feedback--error', '[id*="error"]'],
+  // Where a security check names itself (never the job text, which may mention "security checks").
+  securityHeading: ['h1, h2, h3, [role="heading"]'],
   typeaheadOption: ['[role="listbox"] [role="option"]', '[role="option"]', '.basic-typeahead__selectable'],
 } as const;
 
@@ -39,11 +41,15 @@ export type LinkedInPrimaryAction = 'submit' | 'review' | 'next';
 
 export const LI_TEXT = {
   applicationSent: /application (was )?sent|your application was sent|applied to .* successfully/i,
-  jobApplied: /^(applied\b|application submitted)/i,
+  // The WHOLE text of one element: "Applied", "Applied 2 days ago", "Application submitted".
+  // Never just "starts with Applied" - that matched companies like "Applied Materials".
+  jobApplied: /^(applied(\s+\d+\s+(second|minute|hour|day|week|month)s?\s+ago)?|application submitted)$/i,
   // "Not currently accepting applications" / "No longer accepting applications"
   jobClosed: /(not currently|no longer) accepting applications|applications (are )?closed|job is closed/i,
   dailyLimit: /easy apply (application )?limit|reached the (daily )?limit|limit for today|try again tomorrow/i,
-  securityCheck: /security check|verify (that )?you('|’)?re (a )?human|let('|’)?s do a quick/i,
+  // The WHOLE text of a heading / the page title: a job description may say "perform security checks", and a job
+  // title can be "Security Check Analyst".
+  securityCheck: /^(let('|’)?s do a quick security check|security check|security verification|verify (that )?you('|’)?re (a )?human)[.!]?$/i,
   posted: /(reposted\s+)?(\d+\s+(minute|hour|day|week|month)s?\s+ago|just now|today|yesterday)/i,
   progress: /(\d+)\s*\/\s*(\d+)\s*pages?/i,
   resumeFile: /\.(pdf|docx?)\b/i,

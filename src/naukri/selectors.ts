@@ -86,6 +86,21 @@ export const BUTTON_TEXT = {
   companySite: ['apply on company site', 'apply on company website'],
 } as const;
 
+// Naukri's "apply on company site" page (/myapply/showAcp): where the company link sits (naukri/readAcpPage.ts).
+export const ACP_PAGE_PATH = '/myapply/showAcp';
+// Whole phrases only: Naukri's own menu has "Companies", "Company reviews", "Salaries"... which are NOT the job's company.
+export const ACP_LINK_TEXT = /company('s)? (web)?site|go to (the )?(company|website)|continue|proceed|apply (now|here|on)|click here|redirect|visit (the )?(company|website|site)|careers? (page|site)/i;
+// Naukri's menu, header and footer: never the place of the company link.
+export const ACP_SITE_CHROME = 'header, nav, footer, [role="navigation"], [role="banner"], [role="contentinfo"], [class*="header"], [class*="footer"], [class*="nav-"], [class*="gnb"]';
+export const ACP_LINK_KEYS = ['redirectUrl', 'redirectURL', 'companyApplyUrl', 'applyRedirectUrl', 'externalApplyUrl', 'companyUrl', 'applyUrl', 'acpUrl', 'redirect_url', 'jdURL'];
+// Links on that page that are never the company's application page.
+export const ACP_NOT_COMPANY_HOSTS = [
+  'google.com', 'gstatic.com', 'googleapis.com', 'googletagmanager.com', 'doubleclick.net', 'facebook.com', 'twitter.com', 'x.com',
+  'instagram.com', 'youtube.com', 'apple.com', 'play.google.com', 'infoedge.com', 'naukimg.com', 'w3.org', 'schema.org',
+  // Naukri's sister sites, linked from its menu
+  'ambitionbox.com', 'jobhai.com', 'shiksha.com', 'naukrigulf.com', 'iimjobs.com', 'hirist.tech', 'hirist.com', '99acres.com', 'jeevansathi.com',
+];
+
 /** Text that means "the application went through". */
 export const APPLY_SUCCESS_TEXTS = ['you have successfully applied', 'successfully applied', 'application sent'];
 /** Chatbot messages that END the conversation (Naukri then submits by itself) - never answer these. */

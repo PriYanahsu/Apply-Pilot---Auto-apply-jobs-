@@ -1,19 +1,17 @@
 /**
  * FILE: company/hosts.ts
- * WHAT: Which company-application sites we can fill (Greenhouse, Lever, Ashby) and how to pull
- *       the real application URL out of a button, a link, or a LinkedIn/Naukri redirect.
- *       Workday and every other host are left for a manual apply.
+ * WHAT: Which company-application site a URL is (a known system from adapters.ts, or any other company
+ *       website for the generic AI filler), and how to pull the real application URL out of a button,
+ *       a link, or a LinkedIn/Naukri redirect.
  * CALLED BY: page readers, the company-site step, the job card.
  */
 import type { StepName } from '../db/types';
+import { adapterFor, type AtsName } from './adapters';
 
-export type AtsName = 'greenhouse' | 'lever' | 'ashby';
+export type { AtsName };
 
-const ATS_HOSTS: { name: AtsName; suffix: string }[] = [
-  { name: 'greenhouse', suffix: 'greenhouse.io' },
-  { name: 'lever', suffix: 'lever.co' },
-  { name: 'ashby', suffix: 'ashbyhq.com' },
-];
+/** 'adapter' = a known system; 'generic' = any other company website; 'none' = not something we can open. */
+export type HostTier = 'adapter' | 'generic' | 'none';
 
 function hostOf(url: string): string {
   try {
@@ -24,14 +22,40 @@ function hostOf(url: string): string {
   }
 }
 
+// Naukri, LinkedIn and Naukri's sister sites (linked from Naukri's menu): never a company's application page.
+const JOB_BOARD_DOMAINS = ['naukri.com', 'linkedin.com', 'ambitionbox.com', 'jobhai.com', 'shiksha.com', 'naukrigulf.com', 'iimjobs.com', 'hirist.tech', 'hirist.com'];
+
 function isJobBoardHost(host: string): boolean {
-  return host === 'naukri.com' || host.endsWith('.naukri.com') || host === 'linkedin.com' || host.endsWith('.linkedin.com');
+  return JOB_BOARD_DOMAINS.some((domain) => host === domain || host.endsWith(`.${domain}`));
 }
 
 export function detectAts(url: string): AtsName | null {
+  return adapterFor(url)?.name ?? null;
+}
+
+// Links that are never an application form: mail, files, social pages, search engines.
+const NOT_A_FORM = /^(mailto:|tel:)|\.(pdf|docx?|zip)(\?|$)|\/\/(www\.)?(facebook|twitter|x|instagram|youtube|google)\.com\/(?!forms)/i;
+
+export function classifyHost(url: string): { tier: HostTier; ats: AtsName | null; host: string } {
   const host = hostOf(url);
-  if (!host) return null;
-  return ATS_HOSTS.find((ats) => host === ats.suffix || host.endsWith(`.${ats.suffix}`))?.name ?? null;
+  if (!isOffsiteUrl(url) || NOT_A_FORM.test(url)) return { tier: 'none', ats: null, host };
+  const ats = detectAts(url);
+  return { tier: ats ? 'adapter' : 'generic', ats, host };
+}
+
+export function hostOfUrl(url: string): string {
+  return hostOf(url);
+}
+
+/** The permission pattern for one site, e.g. "https://careers.acme.com/*". */
+export function originPattern(url: string): string {
+  try {
+    const parsed = new URL(url);
+    return `${parsed.protocol}//${parsed.hostname}/*`;
+  } catch (error) {
+    console.log('[company] no origin for', url, error);
+    return '';
+  }
 }
 
 /** A real web page that is not Naukri or LinkedIn (a new tab is about:blank for a moment first). */

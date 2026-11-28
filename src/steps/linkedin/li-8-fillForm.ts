@@ -42,7 +42,7 @@ export async function fillFormPage(form: EasyApplyForm, job: Job, settings: Sett
     // When LinkedIn rejected the previous answer, its message ("Enter a whole number between 0 and 99") guides the AI.
     const question = field.error && field.error !== 'invalid' ? `${field.label} (form says: ${field.error})` : field.label;
     const state: ChatbotState = { state: 'question', question, inputType, options: field.options };
-    const resolved = await resolveAnswer(state, job, settings, profile);
+    const resolved = await resolveAnswer(state, job, settings, profile, true);
     if ('problem' in resolved) {
       if (!field.required) continue; // optional question: leave it empty
       return { question: field.label, inputType, options: field.options, reason: resolved.problem };

@@ -15,7 +15,7 @@ import { navigateWorkerTab, sendToContent } from '../../orchestrator/workerTab';
 import { makeError } from '../../shared/errors';
 import { log } from '../../shared/log';
 import { linkedInProfilePageSchema, type NaukriProfile } from '../../shared/messages';
-import { mergeFacts, mergeProfile, toWorkHistory } from '../2-buildProfile';
+import { mergeFacts, mergeProfile, toEducation, toWorkHistory } from '../2-buildProfile';
 import { fillSkillYears } from '../../matching/workHistory';
 
 /** Adds LinkedIn skills you don't already have (from resume / Naukri) to the skill list. */
@@ -56,7 +56,9 @@ export async function buildLinkedInProfile(): Promise<CandidateProfile> {
   // The resume was just re-read: keep its newest work history (and the per-skill years it gives).
   const workHistory = toWorkHistory(resume);
   const skills = fillSkillYears(addLinkedInSkills(base.skills, parsed.skills), workHistory);
-  const profile: CandidateProfile = { ...base, skills, workHistory, domains: resume.domains, linkedin, updatedAt: new Date().toISOString() };
+  const profile: CandidateProfile = {
+    ...base, skills, workHistory, domains: resume.domains, education: toEducation(resume), certifications: resume.certifications, linkedin, updatedAt: new Date().toISOString(),
+  };
   await db.profile.put(profile);
   if (settings.keywords.length === 0) await saveSettings({ keywords: resume.searchKeywords });
   await log('li-2-profile', `LinkedIn profile saved: ${Object.keys(autoFacts).length} details known, ${parsed.skills.length} skills on LinkedIn`, { data: linkedin.factSources });
