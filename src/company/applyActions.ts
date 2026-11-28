@@ -113,15 +113,41 @@ async function chooseCustomOption(trigger: HTMLElement, answer: string): Promise
   return { filled: true, options: [] };
 }
 
+/** A box that only takes a choice from its list (React Select, ARIA combobox): typed text alone never counts. */
+function pickOnly(input: HTMLElement): boolean {
+  return input.getAttribute('role') === 'combobox' || input.getAttribute('aria-autocomplete') === 'list' || input.getAttribute('aria-haspopup') === 'listbox';
+}
+
+/** After a pick, the box shows the choice (React Select draws it next to the input; plain boxes hold it as value). */
+function pickShown(input: HTMLElement, choice: string): boolean {
+  const wanted = choice.toLowerCase();
+  if ((input as HTMLInputElement).value?.toLowerCase() === wanted) return true;
+  const box = input.closest('[class*="select" i], [class*="combobox" i], [class*="autocomplete" i], [class*="typeahead" i], [class*="dropdown" i]')
+    ?? input.parentElement?.parentElement ?? input;
+  return cleanText(box.textContent).toLowerCase().includes(wanted);
+}
+
 /**
- * Type the answer, then pick the suggestion that matches it. A box with no suggestion list keeps the typed text.
- * Suggestions that don't match are never clicked (not even a lone "Other" / "No results"): they go back to the
- * caller, which chooses again from them or leaves the question to you.
+ * Type the answer, then pick the suggestion that matches it. A free-text box with no suggestion list keeps the typed
+ * text; a pick-only box (React Select...) whose list does not open is reported as NOT filled - never "typed = done".
+ * After the pick, the box must show the choice. Suggestions that don't match are never clicked (not even a lone
+ * "Other" / "No results"): they go back to the caller, which chooses again from them or leaves the question to you.
  */
 async function chooseTypeahead(input: HTMLElement, answer: string): Promise<FillResult> {
+  const mustPick = pickOnly(input);
   await fillText(input, answer);
-  const options = await waitForOptions();
-  if (options.length === 0) return { filled: true, options: [] };
+  let options = await waitForOptions();
+  if (options.length === 0 && mustPick) {
+    // Many pick-only boxes open their list on a key press, not on pasted text.
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', code: 'ArrowDown', bubbles: true }));
+    options = await waitForOptions();
+  }
+  if (options.length === 0) {
+    if (!mustPick) return { filled: true, options: [] };
+    await fillText(input, '');
+    blur(input);
+    return { filled: false, options: [] };
+  }
   const texts = options.map((option) => cleanText(option.textContent));
   const match = bestOptionMatch(answer, texts)
     ?? texts.find((text) => text.toLowerCase().startsWith(answer.toLowerCase()))
@@ -134,7 +160,14 @@ async function chooseTypeahead(input: HTMLElement, answer: string): Promise<Fill
     return { filled: false, options: texts };
   }
   await humanClick(option);
+  await sleep(SETTLE_MS / 2);
+  if (mustPick && !pickShown(input, match as string)) option.click();
   blur(input);
+  await sleep(SETTLE_MS / 2);
+  if (mustPick && !pickShown(input, match as string)) {
+    console.log('[company] the pick did not register', match);
+    return { filled: false, options: texts };
+  }
   return { filled: true, options: [] };
 }
 

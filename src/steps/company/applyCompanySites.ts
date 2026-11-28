@@ -501,7 +501,14 @@ async function walkSite(runId: number, job: Job, settings: Settings, profile: Ca
     }
     if (click.action === 'submit') submitted = true;
     const previous = form.signature;
-    const next = await readAfterClick(client, job, previous);
+    let next: CompanyForm | 'left_site';
+    try {
+      next = await readAfterClick(client, job, previous);
+    } catch (error) {
+      if (isRunLevelError(error) || click.action !== 'submit') throw error;
+      // Often the confirmation page on another site / a page ApplyPilot may not read: never treat it as "not sent".
+      return markFailed(job, qa, `Clicked Submit on ${site}, then the page changed to one ApplyPilot cannot read (${errorMessage(error).slice(0, 120)}) - the application MAY have been sent: check it on ${site} before applying again`);
+    }
     if (next === 'left_site') return markFailed(job, qa, `After ${click.action} the site went back to Naukri / LinkedIn - check this application by hand`);
     form = next;
     if (form.page !== 'form') continue;
