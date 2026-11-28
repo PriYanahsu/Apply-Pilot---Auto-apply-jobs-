@@ -8,7 +8,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 vi.mock('../src/shared/sleep', () => ({ sleep: () => Promise.resolve(), randomDelay: () => Promise.resolve(0), randomBetween: (min: number) => min }));
 
-import { forgetOpenedAddress, readAcpCompanyLink, readJobApiCompanyLink } from '../src/naukri/readAcpPage';
+import { forgetOpenedAddress, readAcpCompanyLink, readJobApiCompanyLink, readOpenedAddress } from '../src/naukri/readAcpPage';
 
 const NAUKRI_CHROME = '<a href="https://www.naukri.com/mnjuser/homepage">Home</a><a href="https://play.google.com/store/apps/details?id=naukriApp">Get the app</a>';
 
@@ -60,6 +60,34 @@ describe('the address Naukri tried to open (blocked new tab)', () => {
     sessionStorage.setItem('applypilot:opened', JSON.stringify({ url: 'https://www.ambitionbox.com/salaries?utm_source=naukri', at: Date.now() }));
     await expect(readAcpCompanyLink()).rejects.toMatchObject({ code: 'SELECTOR_MISSING' });
   }, 10_000);
+});
+
+describe('on the job page, after clicking "Apply on company site" (Chrome blocked the new tab)', () => {
+  const noted = (url: string, ageMs = 0) => sessionStorage.setItem('applypilot:opened', JSON.stringify({ url, at: Date.now() - ageMs }));
+
+  it('gives the company site Naukri tried to open', () => {
+    forgetOpenedAddress();
+    noted('https://careers.eagletechnosys.com/apply?job=7');
+    expect(readOpenedAddress()).toEqual({ url: 'https://careers.eagletechnosys.com/apply?job=7' });
+  });
+
+  it('gives Naukri\'s own "apply on company site" page, so the background can open and read it', () => {
+    forgetOpenedAddress();
+    noted('https://www.naukri.com/myapply/showAcp?file=281126014418&multiApplyResp=%7B%7D');
+    expect(readOpenedAddress()).toEqual({ url: 'https://www.naukri.com/myapply/showAcp?file=281126014418&multiApplyResp=%7B%7D' });
+  });
+
+  it('gives nothing for a sister site, another Naukri page, an old address or no address', () => {
+    forgetOpenedAddress();
+    expect(readOpenedAddress()).toEqual({ url: '' });
+    noted('https://www.ambitionbox.com/reviews/acme?utm_source=naukri');
+    expect(readOpenedAddress()).toEqual({ url: '' });
+    noted('https://www.naukri.com/mnjuser/homepage');
+    expect(readOpenedAddress()).toEqual({ url: '' });
+    forgetOpenedAddress();
+    noted('https://careers.acme.com/job/1', 5 * 60_000);
+    expect(readOpenedAddress()).toEqual({ url: '' });
+  });
 });
 
 describe("the company link from Naukri's job data (no click on Naukri)", () => {

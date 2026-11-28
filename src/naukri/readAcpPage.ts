@@ -12,7 +12,7 @@
  */
 import { companyUrlFromHref, detectAts, isOffsiteUrl } from '../company/hosts';
 import { cleanText, makeError, waitForCondition } from './domHelpers';
-import { ACP_LINK_KEYS, ACP_LINK_TEXT, ACP_NOT_COMPANY_HOSTS, ACP_SITE_CHROME } from './selectors';
+import { ACP_LINK_KEYS, ACP_LINK_TEXT, ACP_NOT_COMPANY_HOSTS, ACP_PAGE_PATH, ACP_SITE_CHROME } from './selectors';
 
 const ACP_WAIT_MS = 6_000;
 const OPENED_KEY = 'applypilot:opened';
@@ -28,15 +28,30 @@ export function forgetOpenedAddress(): void {
   document.documentElement.removeAttribute('data-ap-opened');
 }
 
-/** The address Naukri's own code tried to open in a new tab (blocked by Chrome, noted by the catcher). */
-function fromOpenedTab(): string {
+/** The address Naukri's own code tried to open in a new tab (blocked by Chrome, noted by the catcher), unchecked. */
+function notedAddress(): string {
   try {
     const saved = JSON.parse(sessionStorage.getItem(OPENED_KEY) ?? 'null') as { url?: string; at?: number } | null;
-    if (saved?.url && Date.now() - (saved.at ?? 0) < OPENED_MAX_AGE_MS) return usable(saved.url);
+    if (saved?.url && Date.now() - (saved.at ?? 0) < OPENED_MAX_AGE_MS) return saved.url;
   } catch (error) {
     console.log('[acp] could not read the noted address', error);
   }
-  return usable(document.documentElement.getAttribute('data-ap-opened'));
+  return document.documentElement.getAttribute('data-ap-opened') ?? '';
+}
+
+function fromOpenedTab(): string {
+  return usable(notedAddress());
+}
+
+/**
+ * After clicking "Apply on company site" on the JOB page: where Naukri tried to go. Chrome blocks that new tab
+ * (no person clicked), so the job page stays put. Either the company's own site, or Naukri's showAcp page
+ * (which the background then opens and reads); anything else is ''.
+ */
+export function readOpenedAddress(): { url: string } {
+  const noted = notedAddress();
+  if (noted.includes(ACP_PAGE_PATH) && /^https:\/\/([a-z0-9-]+\.)*naukri\.com\//i.test(noted)) return { url: noted };
+  return { url: usable(noted) };
 }
 
 /** Any company-looking link inside Naukri's job data (keys like applyRedirectUrl), depth-limited. */

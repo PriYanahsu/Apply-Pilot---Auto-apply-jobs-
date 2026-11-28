@@ -23,7 +23,8 @@ import { getWorkerTabId, getWorkerTabUrl, navigateWorkerTab, sendToContent } fro
 import { errorCode, errorMessage } from '../../shared/errors';
 import { log } from '../../shared/log';
 import {
-  acpLinkSchema, applyClickSchema, clickedSchema, companyFormSchema, jobDetailSchema, linkedInJobDetailSchema, primaryClickSchema, type CompanyForm,
+  acpLinkSchema, applyClickSchema, clickedSchema, companyFormSchema, jobDetailSchema, linkedInJobDetailSchema, openedAddressSchema, primaryClickSchema,
+  type CompanyForm,
 } from '../../shared/messages';
 import { randomBetween, sleep } from '../../shared/sleep';
 import { adapterFor } from '../../company/adapters';
@@ -147,7 +148,34 @@ async function clickThrough(job: Job, command: 'CLICK_COMPANY_SITE' | 'LI_CLICK_
   const landed = await waitForNewPage(before, workerId, beforeUrl, CLICK_REDIRECT_WAIT_MS);
   if (landed && isOffsiteUrl(landed)) await rememberUrl(job, landed);
   else if (landed.includes(ACP_PAGE_PATH)) await rememberUrl(job, await readAcpLink(job));
+  else if (command === 'CLICK_COMPANY_SITE') await rememberUrl(job, await followBlockedTab(job));
   return knownUrl(job);
+}
+
+/**
+ * Nothing opened: Chrome blocks the new tab Naukri opens after a click no person made. The open-catcher wrote
+ * down where it was going - the company's site (used as is) or Naukri's showAcp page (opened here and read).
+ */
+async function followBlockedTab(job: Job): Promise<string> {
+  let opened = '';
+  try {
+    opened = (await sendToContent({ type: 'READ_OPENED_ADDRESS' }, openedAddressSchema, context(job))).url;
+  } catch (error) {
+    if (isRunLevelError(error)) throw error;
+    await log('company-apply', `Could not read the address Naukri tried to open: ${errorMessage(error)}`, { jobId: job.jobId, level: 'warn' });
+    return '';
+  }
+  if (!opened) {
+    await log('company-apply', 'Naukri did not try to open any page after the click', { jobId: job.jobId, level: 'warn' });
+    return '';
+  }
+  if (!opened.includes(ACP_PAGE_PATH)) {
+    await log('company-apply', `Chrome blocked Naukri's new tab - using the address it tried to open: ${opened}`, { jobId: job.jobId });
+    return opened;
+  }
+  await log('company-apply', 'Chrome blocked Naukri\'s new tab - opening its "apply on company site" page here', { jobId: job.jobId });
+  await navigateWorkerTab(opened);
+  return readAcpLink(job);
 }
 
 /**
