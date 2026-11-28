@@ -9,7 +9,8 @@
 import { DELAY_BETWEEN_JOB_PAGES_MS } from '../config';
 import { db, jobPlatform, updateJob } from '../db/database';
 import type { Job } from '../db/types';
-import { handleJobError } from '../orchestrator/jobFailures';
+import { countSelectorFailure, isRunLevelError, resetSelectorStreak } from '../orchestrator/jobFailures';
+import { errorMessage } from '../shared/errors';
 import { checkpoint, waitWithCheckpoints } from '../orchestrator/runState';
 import { log } from '../shared/log';
 import { randomBetween } from '../shared/sleep';
@@ -38,8 +39,13 @@ export async function verifyAppliedJobs(runId: number): Promise<void> {
         await updateJob(job.jobId, { status: 'applied', appliedAt: job.appliedAt ?? new Date().toISOString(), error: undefined, pendingQuestion: undefined });
         await log('9-verify', 'Naukri shows Applied - marked applied', { jobId: job.jobId });
       }
+      await resetSelectorStreak(runId);
     } catch (error) {
-      await handleJobError(runId, job.jobId, '9-verify', error);
+      // A page that could not be read proves nothing: the job keeps its status (an applied job stays applied and
+      // keeps counting towards today's cap). Only run-level problems (captcha, logged out...) stop the step.
+      if (isRunLevelError(error)) throw error;
+      await log('9-verify', `Could not check this job (${errorMessage(error)}) - left as ${job.status}`, { jobId: job.jobId, level: 'warn' });
+      await countSelectorFailure(runId, error, 'Naukri');
     }
     await waitWithCheckpoints(runId, randomBetween(DELAY_BETWEEN_JOB_PAGES_MS.min, DELAY_BETWEEN_JOB_PAGES_MS.max));
   }

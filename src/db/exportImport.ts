@@ -49,11 +49,14 @@ export async function importAll(jsonText: string): Promise<string> {
 }
 
 // Finished outcomes are kept: they are your history and stop the same job being applied to twice.
-const KEEP_ON_START_FRESH = new Set(['applied', 'already_applied', 'external']);
+// Jobs you skipped and jobs waiting for your answer are kept too: deleting them would let the next search
+// find them again as new - a skipped job could then be applied to, and your Review list would vanish.
+const KEEP_ON_START_FRESH = new Set(['applied', 'already_applied', 'external', 'needs_review']);
+const SKIPPED_BY_YOU = 'Skipped by you';
 
 /** "Start fresh": drops one site's unfinished jobs and today's search memory, so the next run starts from zero. */
 export async function clearUnfinishedWork(platform: Platform): Promise<number> {
-  const unfinished = (await db.jobs.toArray()).filter((job) => jobPlatform(job) === platform && !KEEP_ON_START_FRESH.has(job.status));
+  const unfinished = (await db.jobs.toArray()).filter((job) => jobPlatform(job) === platform && !KEEP_ON_START_FRESH.has(job.status) && job.filterReason !== SKIPPED_BY_YOU);
   const searchKeys = (await db.searchLog.toArray()).filter((entry) => entry.keyword.startsWith('li:') === (platform === 'linkedin')).map((entry) => entry.key);
   await db.jobs.bulkDelete(unfinished.map((job) => job.jobId));
   await db.searchLog.bulkDelete(searchKeys);

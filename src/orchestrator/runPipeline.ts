@@ -26,6 +26,7 @@ import { searchLinkedInJobs } from '../steps/linkedin/li-3-searchJobs';
 import { enrichLinkedInJobs } from '../steps/linkedin/li-5-enrichJobs';
 import { queueLinkedInJobs } from '../steps/linkedin/li-7-queueJobs';
 import { applyQueuedLinkedInJobs } from '../steps/linkedin/li-8-applyQueuedJobs';
+import { db } from '../db/database';
 import { finishRun, getActiveRun, loadRun, updateRun } from './runState';
 import { getWorkerTabId } from './workerTab';
 
@@ -68,13 +69,18 @@ export async function runPipeline(runId: number): Promise<void> {
   setLogRunId(runId);
   await chrome.alarms.create(KEEP_ALIVE_ALARM_NAME, { periodInMinutes: KEEP_ALIVE_PERIOD_MINUTES });
   try {
-    await runStepsFromSavedIndex(runId);
+    try {
+      await runStepsFromSavedIndex(runId);
+    } catch (error) {
+      if (!(await skipToCompanySites(runId, error))) throw error;
+      await runStepsFromSavedIndex(runId);
+    }
   } catch (error) {
     await handleRunError(runId, error);
   } finally {
     executingRunId = undefined;
-    const finished = await loadRun(runId);
-    if (finished.state !== 'running' && finished.state !== 'paused') await afterRunFinished?.(finished);
+    const finished = await db.runs.get(runId); // undefined if "Clear job history" deleted it meanwhile
+    if (finished && finished.state !== 'running' && finished.state !== 'paused') await afterRunFinished?.(finished);
     if (!(await getActiveRun())) await chrome.alarms.clear(KEEP_ALIVE_ALARM_NAME);
   }
 }
@@ -101,10 +107,30 @@ async function runStepsFromSavedIndex(runId: number): Promise<void> {
   }
 }
 
+/**
+ * Naukri's / LinkedIn's own daily limit ends in-platform applying for today, but company websites are not
+ * limited by it: the run jumps to its company-site step (if it has one) instead of ending.
+ */
+async function skipToCompanySites(runId: number, error: unknown): Promise<boolean> {
+  if (errorCode(error) !== 'DAILY_LIMIT') return false;
+  const run = await loadRun(runId);
+  const companyStep = run.steps.indexOf('COMPANY_APPLYING');
+  if (companyStep <= run.stepIndex || run.state !== 'running' || run.stopRequested) return false;
+  await log('pipeline', `${errorMessage(error)} Going on to company websites.`, { level: 'warn' });
+  await updateRun(runId, { stepIndex: companyStep });
+  return true;
+}
+
 /** Turns an error into the right run state (§11). */
 async function handleRunError(runId: number, error: unknown): Promise<void> {
   const code = errorCode(error);
   const message = errorMessage(error);
+  // "Start fresh" / Stop may have ended this run while its last step was still working: never revive it.
+  const current = await db.runs.get(runId);
+  if (!current || (current.state !== 'running' && current.state !== 'paused')) {
+    await log('pipeline', `Run #${runId} already ended (${current?.state ?? 'deleted'}); ignoring: ${message}`);
+    return;
+  }
   if (code === 'STOP_REQUESTED') {
     await finishRun(runId, 'stopped');
     await log('pipeline', 'Run stopped by user');
@@ -114,7 +140,8 @@ async function handleRunError(runId: number, error: unknown): Promise<void> {
     const reason = code === 'CAPTCHA' ? 'captcha' : 'Gemini quota reached';
     await updateRun(runId, { state: 'paused', pauseReason: reason });
     await log('pipeline', `PAUSED (${reason}): ${message}`, { level: 'warn' });
-    await notifyUser(code === 'CAPTCHA' ? 'Naukri is asking for a captcha. Solve it in the Naukri tab, then press Resume.' : 'Gemini quota reached. Press Resume later.');
+    const site = current.platform === 'linkedin' ? 'LinkedIn' : 'Naukri';
+    await notifyUser(code === 'CAPTCHA' ? `${site} is asking for a captcha / security check. Solve it in the ${site} tab, then press Resume.` : 'Gemini quota reached. Press Resume later.');
     if (code === 'CAPTCHA') await showWorkerTab();
   } else if (code === 'DAILY_LIMIT') {
     await finishRun(runId, 'done', message);

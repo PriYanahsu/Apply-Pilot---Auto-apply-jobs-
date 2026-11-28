@@ -23,13 +23,15 @@ import { getWorkerTabId, getWorkerTabUrl, navigateWorkerTab, sendToContent } fro
 import { errorCode, errorMessage } from '../../shared/errors';
 import { log } from '../../shared/log';
 import {
-  applyClickSchema, clickedSchema, companyFormSchema, jobDetailSchema, linkedInJobDetailSchema, primaryClickSchema, type CompanyForm,
+  acpLinkSchema, applyClickSchema, clickedSchema, companyFormSchema, jobDetailSchema, linkedInJobDetailSchema, primaryClickSchema, type CompanyForm,
 } from '../../shared/messages';
 import { randomBetween, sleep } from '../../shared/sleep';
 import { adapterFor } from '../../company/adapters';
+import { ACP_PAGE_PATH } from '../../naukri/selectors';
 import { applyFormUrl, classifyHost, hostOfUrl, isOffsiteUrl } from '../../company/hosts';
 import { appliedTodayOnHost, findDuplicateApplication } from '../../company/policy';
 import { filterJob } from '../4-filterJobs';
+import { companyLinkFromJobData } from '../5-enrichJobs';
 import { effectiveDailyCap, compareForQueue } from '../7-queueJobs';
 import type { ApplyOutcome } from '../8-applyToJob';
 import { linkedInDailyCap } from '../linkedin/li-7-queueJobs';
@@ -81,18 +83,54 @@ function knownUrl(job: Job): string {
   return job.companyUrl && isOffsiteUrl(job.companyUrl) ? job.companyUrl : '';
 }
 
-/** Re-read the Naukri or LinkedIn job page, and click the company-site button if the URL is not in the page. */
-async function resolveCompanyUrl(job: Job): Promise<string> {
+/** What the Naukri / LinkedIn job page shows NOW, when it no longer leads to a company site. */
+type PageChanged = { changed: 'already_applied' | 'in_platform' | 'closed' | 'no_button'; site: string };
+
+/**
+ * Re-read the Naukri or LinkedIn job page, and click the company-site button if the URL is not in the page.
+ * The page may have changed since the job was found: "Applied" (you applied yourself), a normal Apply button,
+ * closed / expired (no button at all) - that is reported instead of "no company link".
+ */
+async function resolveCompanyUrl(job: Job): Promise<string | PageChanged> {
   if (knownUrl(job)) return knownUrl(job);
   await navigateWorkerTab(job.url);
-  if (jobPlatform(job) === 'linkedin') {
-    const detail = await sendToContent({ type: 'LI_SCRAPE_JOB' }, linkedInJobDetailSchema, context(job));
-    if (detail.companyUrl) await rememberUrl(job, detail.companyUrl);
-    return knownUrl(job) || clickThrough(job, 'LI_CLICK_EXTERNAL');
+  const linkedIn = jobPlatform(job) === 'linkedin';
+  const site = linkedIn ? 'LinkedIn' : 'Naukri';
+  let detail: { applyType: string; companyUrl?: string };
+  try {
+    detail = linkedIn
+      ? await sendToContent({ type: 'LI_SCRAPE_JOB' }, linkedInJobDetailSchema, context(job))
+      : await sendToContent({ type: 'SCRAPE_JOB_DETAIL' }, jobDetailSchema, context(job));
+  } catch (error) {
+    if (errorCode(error) !== 'SELECTOR_MISSING') throw error;
+    return { changed: 'no_button', site };
   }
-  const detail = await sendToContent({ type: 'SCRAPE_JOB_DETAIL' }, jobDetailSchema, context(job));
+  if (detail.applyType === 'already_applied') return { changed: 'already_applied', site };
+  if (detail.applyType === 'closed') return { changed: 'closed', site };
+  if (detail.applyType !== 'external') return { changed: 'in_platform', site };
   if (detail.companyUrl) await rememberUrl(job, detail.companyUrl);
-  return knownUrl(job) || clickThrough(job, 'CLICK_COMPANY_SITE');
+  // Naukri's own job data usually holds the company link: open it directly, no click on Naukri needed.
+  if (!knownUrl(job) && !linkedIn) await rememberUrl(job, await companyLinkFromJobData(job.jobId));
+  return knownUrl(job) || clickThrough(job, linkedIn ? 'LI_CLICK_EXTERNAL' : 'CLICK_COMPANY_SITE');
+}
+
+async function handlePageChanged(job: Job, page: PageChanged): Promise<ApplyOutcome> {
+  if (page.changed === 'already_applied') {
+    await updateJob(job.jobId, { status: 'already_applied', error: `${page.site} now shows this job as Applied` });
+    await log('company-apply', `${page.site} shows Applied - nothing to do`, { jobId: job.jobId });
+    return 'already_applied';
+  }
+  if (page.changed === 'closed') {
+    await updateJob(job.jobId, { status: 'closed', error: `${page.site} says this job is closed` });
+    return 'external';
+  }
+  if (page.changed === 'in_platform') {
+    // Now a normal Apply button: back to the in-platform queue (all safety checks run again there).
+    await updateJob(job.jobId, { status: 'scored', companySite: false, error: `${page.site} now applies on its own page - moved back to the normal queue` });
+    await log('company-apply', `${page.site} now has a normal Apply button - back to the ${page.site} queue`, { jobId: job.jobId });
+    return 'external';
+  }
+  return leaveForYou(job, `The ${page.site} job page shows no Apply or company-site button any more (the job may be closed or expired) - check it by hand`);
 }
 
 async function clickThrough(job: Job, command: 'CLICK_COMPANY_SITE' | 'LI_CLICK_EXTERNAL'): Promise<string> {
@@ -108,7 +146,24 @@ async function clickThrough(job: Job, command: 'CLICK_COMPANY_SITE' | 'LI_CLICK_
   }
   const landed = await waitForNewPage(before, workerId, beforeUrl, CLICK_REDIRECT_WAIT_MS);
   if (landed && isOffsiteUrl(landed)) await rememberUrl(job, landed);
+  else if (landed.includes(ACP_PAGE_PATH)) await rememberUrl(job, await readAcpLink(job));
   return knownUrl(job);
+}
+
+/**
+ * Naukri's /myapply/showAcp page ("apply on company site") tries to open the company site in a new tab by
+ * itself, which Chrome blocks without a real click - so the link is read from the page instead.
+ */
+async function readAcpLink(job: Job): Promise<string> {
+  try {
+    const link = await sendToContent({ type: 'READ_ACP_LINK' }, acpLinkSchema, context(job));
+    await log('company-apply', `Company link found on Naukri's "apply on company site" page (${link.from}): ${link.url}`, { jobId: job.jobId });
+    return link.url;
+  } catch (error) {
+    if (isRunLevelError(error)) throw error;
+    await log('company-apply', `No company link on Naukri's "apply on company site" page: ${errorMessage(error)}`, { jobId: job.jobId, level: 'warn' });
+    return '';
+  }
 }
 
 /**
@@ -117,19 +172,31 @@ async function clickThrough(job: Job, command: 'CLICK_COMPANY_SITE' | 'LI_CLICK_
  */
 async function waitForNewPage(tabsBefore: Set<number | undefined>, workerId: number, beforeUrl: string, waitMs: number): Promise<string> {
   const deadline = Date.now() + waitMs;
+  let lastSeen = '';
+  let strayTab: number | undefined; // a tab still on the job site's redirect page when time runs out
   while (Date.now() < deadline) {
     const here = await getWorkerTabUrl();
-    if (here && here !== beforeUrl && /^https?:/i.test(here)) return here;
-    const tabs = (await chrome.tabs.query({})).filter((tab) => tab.id !== undefined && tab.id !== workerId && !tabsBefore.has(tab.id));
-    const opened = tabs.find((tab) => /^https?:/i.test(tab.url || tab.pendingUrl || ''));
-    if (opened?.id !== undefined) {
-      const url = opened.url || opened.pendingUrl || '';
-      await chrome.tabs.remove(opened.id);
-      return url;
+    if (here && here !== beforeUrl && /^https?:/i.test(here)) {
+      // Naukri / LinkedIn often pass through their own redirect page first: wait for the company's page.
+      if (isOffsiteUrl(here)) return here;
+      lastSeen = here;
     }
+    // A tab opened by the worker tab - or with no opener at all: Naukri opens company sites with "noopener",
+    // which hides the opener. A tab you open from another page has that page as its opener and is left alone.
+    const tabs = (await chrome.tabs.query({})).filter((tab) => tab.id !== undefined && tab.id !== workerId && !tabsBefore.has(tab.id)
+      && (tab.openerTabId === workerId || tab.openerTabId === undefined));
+    const opened = tabs.find((tab) => /^https?:/i.test(tab.url || tab.pendingUrl || ''));
+    const openedUrl = opened ? opened.url || opened.pendingUrl || '' : '';
+    if (opened?.id !== undefined && isOffsiteUrl(openedUrl)) {
+      await chrome.tabs.remove(opened.id);
+      return openedUrl;
+    }
+    strayTab = opened?.id;
     await sleep(500);
   }
-  return '';
+  if (strayTab !== undefined) await chrome.tabs.remove(strayTab).catch((error) => console.log('[company] could not close the redirect tab', error));
+  if (lastSeen) await log('company-apply', `After the click the tab only reached ${lastSeen} (still the job site)`);
+  return lastSeen;
 }
 
 async function leaveForYou(job: Job, reason: string): Promise<ApplyOutcome> {
@@ -230,7 +297,7 @@ async function keepDescription(job: Job, form: CompanyForm): Promise<void> {
   await updateJob(job.jobId, { description: job.description });
 }
 
-async function walkSite(runId: number, job: Job, settings: Settings, profile: CandidateProfile, memory: RunMemory): Promise<ApplyOutcome> {
+async function walkSite(runId: number, job: Job, settings: Settings, profile: CandidateProfile, memory: RunMemory, startHost: string): Promise<ApplyOutcome> {
   const qa: QaItem[] = job.qa ?? [];
   const dryRun = dryRunFor(settings, job);
   const client = workerCompanyClient();
@@ -238,12 +305,25 @@ async function walkSite(runId: number, job: Job, settings: Settings, profile: Ca
   let applyClicks = 0;
   let formPages = 0;
   let retriedErrors = false;
-  const host = () => getWorkerTabUrl().then(hostOfUrl);
+  let submitted = false; // Submit was clicked and the site has not said "no" (errors) since
+  let lastSite = '';
 
   for (let guard = 0; guard < COMPANY_MAX_FORM_PAGES + COMPANY_MAX_APPLY_CLICKS + 2; guard += 1) {
     await checkpoint(runId);
-    const site = await host();
-    if (form.page === 'success') return markApplied(job, qa, form, site);
+    const pageUrl = await getWorkerTabUrl();
+    const site = hostOfUrl(pageUrl);
+    if (form.page === 'success') {
+      if (submitted) return markApplied(job, qa, form, site);
+      // A "thank you / applied" page before WE submitted is no proof of anything (or you applied there before).
+      return leaveForYou(job, `${site} shows a "thank you / applied" page before ApplyPilot submitted anything - check this job by hand`);
+    }
+    if (submitted) return markFailed(job, qa, `Clicked Submit on ${site} but the site showed no confirmation - check it by hand (Submit is never clicked twice)`);
+    if (site !== lastSite) {
+      // Apply / Next can move to another site (careers.acme.com -> acme.wd3.myworkdayjobs.com): its rules apply too.
+      const problem = await hostProblem(pageUrl, settings, memory);
+      if (problem) return problem.signIn ? markNeedsReview(job, qa, problem.signIn) : leaveForYou(job, problem.reason);
+      lastSite = site;
+    }
     if (form.page === 'closed') {
       await updateJob(job.jobId, { status: 'closed', error: `${site} says this job is closed or no longer available` });
       await log('company-apply', `Closed - ${site} says the job is no longer available`, { jobId: job.jobId });
@@ -251,48 +331,77 @@ async function walkSite(runId: number, job: Job, settings: Settings, profile: Ca
     }
     const blocked = handOff(form, site);
     if (blocked) {
-      if (form.page === 'login') memory.signInHosts.add(site);
+      // Remembered under both names, so later jobs reaching this site through either link stop too.
+      if (form.page === 'login') [site, startHost].forEach((name) => memory.signInHosts.add(name));
       return markNeedsReview(job, qa, blocked);
     }
-    if (form.page === 'job_description' || form.page === 'apply_choice') {
+    // Inside the form flow, a page with no questions but a Submit / Review button is the final review page
+    // (Workday). It is never treated as a job page: clicking "Apply" there could submit, even in Test mode.
+    const reviewPage = formPages > 0 && form.page !== 'form';
+    if (!reviewPage && (form.page === 'job_description' || form.page === 'apply_choice')) {
       if (applyClicks >= COMPANY_MAX_APPLY_CLICKS) return leaveForYou(job, `Clicked "Apply" ${applyClicks} times on ${site} but no application form opened`);
       await keepDescription(job, form);
       applyClicks += 1;
       form = await clickApplyAndFollow(client, job);
       continue;
     }
-    if (form.page !== 'form') return leaveForYou(job, `No application form found on ${site}`);
+    if (form.page !== 'form' && !reviewPage) return leaveForYou(job, `No application form found on ${site}`);
 
     formPages += 1;
     if (formPages > COMPANY_MAX_FORM_PAGES) break;
-    await log('company-apply', `${site} page ${formPages}: ${form.fields.length} questions`, { jobId: job.jobId });
-    const unanswered = await fillCompanyPage(form, job, settings, profile, qa, client);
-    if (unanswered) return markNeedsReview(job, qa, unanswered);
+    await log('company-apply', `${site} ${reviewPage ? 'review page' : `page ${formPages}: ${form.fields.length} questions`}`, { jobId: job.jobId });
+    if (!reviewPage) {
+      const unanswered = await fillCompanyPage(form, job, settings, profile, qa, client);
+      if (unanswered) return markNeedsReview(job, qa, unanswered);
+      await checkpoint(runId); // Stop / Pause pressed while the page was filled: never click Next / Submit
+    }
+    if (form.captcha && !dryRun) {
+      return markNeedsReview(job, qa, { question: `Captcha on ${site}`, inputType: 'captcha', options: [], reason: `${site} shows a captcha on the form. ApplyPilot never solves captchas - open the site, solve it and submit there.` });
+    }
 
+    // Live mode: from here the click may be Submit. If Chrome restarts now, the job must not be submitted again.
+    if (!dryRun) await updateJob(job.jobId, { companySubmitRunId: runId });
     const click = await clickPrimary(client, job, !dryRun, form);
     if (click.action === 'submit' && !click.clicked) {
       await updateJob(job.jobId, { lastDryRunId: runId, qa, error: undefined });
       await log('company-apply', `WOULD APPLY: ${job.title} @ ${job.company} on ${site} (score ${job.finalScore}) - form filled, not submitted (Test mode)`, { jobId: job.jobId });
       return 'dry_run';
     }
-    if (click.action === 'none') return leaveForYou(job, `Filled the form on ${site} but found no Next or Submit button under it`);
+    if (click.action === 'none') return leaveForYou(job, reviewPage ? `No application form found on ${site}` : `Filled the form on ${site} but found no Next or Submit button under it`);
+    if (click.action === 'submit') submitted = true;
     const previous = form.signature;
     const next = await readAfterClick(client, job, previous);
     if (next === 'left_site') return markFailed(job, qa, `After ${click.action} the site went back to Naukri / LinkedIn - check this application by hand`);
     form = next;
     if (form.page !== 'form') continue;
     if (form.errors.length > 0) {
+      submitted = false; // the site refused the page, so nothing was sent: fixing it and pressing Submit again is safe
       if (retriedErrors) return markNeedsReview(job, qa, { question: form.fields.find((field) => field.error)?.label ?? 'Form error', inputType: 'text', options: [], reason: `The site did not accept: ${form.errors.join('; ')}` });
       retriedErrors = true;
       formPages -= 1;
       await log('company-apply', `Site rejected an answer (${form.errors.join('; ')}) - answering again`, { jobId: job.jobId, level: 'warn' });
       continue;
     }
-    // Never click Submit a second time on a page that gave no answer: it could send the application twice.
-    if (click.action === 'submit') return markFailed(job, qa, `Clicked Submit on ${site} but the site showed no confirmation - check it by hand`);
-    if (form.signature === previous) return markFailed(job, qa, `Clicked ${click.action} on ${site} but the form did not move on`);
+    if (form.signature !== previous) retriedErrors = false; // a new page gets its own retry
+    else if (!submitted) return markFailed(job, qa, `Clicked ${click.action} on ${site} but the form did not move on`);
   }
   return markFailed(job, qa, `The application had more than ${COMPANY_MAX_FORM_PAGES} pages`);
+}
+
+/** The per-site rules for a site we just reached: "Any company website", a sign-in wall seen earlier, the per-site daily limit. */
+async function hostProblem(pageUrl: string, settings: Settings, memory: RunMemory): Promise<{ reason: string; signIn?: UnansweredQuestion } | null> {
+  const site = hostOfUrl(pageUrl);
+  if (!site) return null;
+  if (memory.signInHosts.has(site)) {
+    const reason = `${site} asked for a sign-in earlier in this run. Sign in there once, then press "I signed in - try again".`;
+    return { reason, signIn: { question: `Sign in on ${site}`, inputType: 'signin', options: [], reason } };
+  }
+  const route = classifyHost(pageUrl);
+  if (route.tier === 'generic' && !settings.externalApply.anySite) return { reason: `${site} is not a known application system, and "Any company website" is off in Setup` };
+  if (appliedTodayOnHost(await db.jobs.toArray(), site) >= settings.externalApply.perHostDaily) {
+    return { reason: `Already ${settings.externalApply.perHostDaily} applications on ${site} today (Setup > per site per day) - try again tomorrow` };
+  }
+  return null;
 }
 
 async function applyOne(runId: number, job: Job, settings: Settings, profile: CandidateProfile, memory: RunMemory): Promise<ApplyOutcome> {
@@ -310,8 +419,15 @@ async function applyOne(runId: number, job: Job, settings: Settings, profile: Ca
     await log('company-apply', `Skipped - same job already applied via ${jobPlatform(duplicate)} (${duplicate.jobId})`, { jobId: job.jobId });
     return 'already_applied';
   }
-  const url = await resolveCompanyUrl(job);
-  if (!url) return leaveForYou(job, 'No company application link on the job page');
+  if (job.companySubmitRunId !== undefined) {
+    // Chrome stopped ApplyPilot right around a Submit click on this job: it may already be sent. Never submit twice.
+    await updateJob(job.jobId, { companySubmitRunId: undefined });
+    return markFailed(job, job.qa ?? [], `ApplyPilot may have pressed Submit on ${job.companyHost ?? 'the company site'} just before Chrome restarted it - check this application by hand`);
+  }
+  const resolved = await resolveCompanyUrl(job);
+  if (typeof resolved !== 'string') return handlePageChanged(job, resolved);
+  const url = resolved;
+  if (!url) return leaveForYou(job, `Clicked the "Apply on company site" button on ${jobPlatform(job) === 'linkedin' ? 'LinkedIn' : 'Naukri'} but no company page opened within ${CLICK_REDIRECT_WAIT_MS / 1000} s - check it by hand`);
   const route = classifyHost(url);
   if (route.tier === 'none') return leaveForYou(job, `The apply link (${route.host || url}) is not an application page`);
   if (route.tier === 'generic' && !settings.externalApply.anySite) return leaveForYou(job, `${route.host} is not a known application system, and "Any company website" is off in Setup`);
@@ -319,22 +435,32 @@ async function applyOne(runId: number, job: Job, settings: Settings, profile: Ca
     return markNeedsReview(job, job.qa ?? [], { question: `Sign in on ${route.host}`, inputType: 'signin', options: [], reason: `${route.host} asked for a sign-in earlier in this run. Sign in there once, then press "I signed in - try again".` });
   }
   if (appliedTodayOnHost(allJobs, route.host) >= settings.externalApply.perHostDaily) {
+    await updateJob(job.jobId, { error: `Not opened yet: already ${settings.externalApply.perHostDaily} applications on ${route.host} today - tried again tomorrow` });
     await log('company-apply', `Skipped for today - already ${settings.externalApply.perHostDaily} applications on ${route.host} (Setup > per site per day)`, { jobId: job.jobId });
     return 'external';
   }
   if (!(await hasSitePermission(url))) return leaveForYou(job, `ApplyPilot is not allowed on ${route.host} yet. Setup > Company-site applications > "Allow company websites".`);
 
   await updateJob(job.jobId, { applyStartedRunId: runId, companySite: true, companyHost: route.host, atsName: route.ats ?? 'generic', error: undefined });
+  try {
+    return await openAndWalk(runId, job, settings, profile, memory, url, route.host);
+  } finally {
+    // The outcome is known (or the error is recorded): only a Chrome restart in the middle leaves the marker set.
+    await updateJob(job.jobId, { companySubmitRunId: undefined });
+  }
+}
+
+async function openAndWalk(runId: number, job: Job, settings: Settings, profile: CandidateProfile, memory: RunMemory, url: string, startHost: string): Promise<ApplyOutcome> {
   const landed = await navigateWorkerTab(applyFormUrl(url));
-  if (!isOffsiteUrl(landed)) return leaveForYou(job, `The ${route.host} link sent us back to ${hostOfUrl(landed) || 'the job board'}`);
+  if (!isOffsiteUrl(landed)) return leaveForYou(job, `The ${startHost} link sent us back to ${hostOfUrl(landed) || 'the job board'}`);
   const landedHost = hostOfUrl(landed);
-  if (landedHost !== route.host) {
+  if (landedHost !== startHost) {
     // careers.acme.com -> acme.wd3.myworkdayjobs.com: the real form lives on another site.
-    if (!(await hasSitePermission(landed))) return leaveForYou(job, `${route.host} redirects to ${landedHost}, which ApplyPilot is not allowed on yet. Setup > Company-site applications > "Allow company websites".`);
+    if (!(await hasSitePermission(landed))) return leaveForYou(job, `${startHost} redirects to ${landedHost}, which ApplyPilot is not allowed on yet. Setup > Company-site applications > "Allow company websites".`);
     await updateJob(job.jobId, { companyHost: landedHost, atsName: adapterFor(landed)?.name ?? 'generic' });
   }
   await log('company-apply', `Opened ${landedHost} (${adapterFor(landed)?.label ?? 'any website - AI form filler'}) for ${job.title} @ ${job.company}`, { jobId: job.jobId });
-  return walkSite(runId, job, settings, profile, memory);
+  return walkSite(runId, job, settings, profile, memory, startHost);
 }
 
 export async function applyCompanySites(runId: number): Promise<void> {
@@ -343,13 +469,9 @@ export async function applyCompanySites(runId: number): Promise<void> {
     await log('company-apply', 'Single-job apply does not continue onto company sites');
     return;
   }
-  // Only this run's in-platform queues count; a job left queued on the other site must not block this step.
-  const platforms = [run.steps.includes('APPLYING') && 'naukri', run.steps.includes('LI_APPLYING') && 'linkedin'].filter(Boolean);
-  const stillQueued = (await db.jobs.where('status').equals('queued').toArray()).filter((job) => platforms.includes(jobPlatform(job))).length;
-  if (stillQueued > 0) {
-    await log('company-apply', `Not opening company sites - ${stillQueued} jobs are still queued for Naukri or LinkedIn`);
-    return;
-  }
+  // This step comes after APPLYING / LI_APPLYING in the run, so the in-platform apply is finished for this run:
+  // its queue is empty, or it stopped at the per-run limit or the daily cap (COMPANY_SITE_APPLY.md table).
+  // Jobs still queued after a limit wait for the next run; they must not keep company sites waiting forever.
 
   const settings = await getSettings();
   if (!settings.externalApply.enabled) {
@@ -382,6 +504,7 @@ export async function applyCompanySites(runId: number): Promise<void> {
     const appliedToday = await countAppliedToday(jobPlatform(job));
     const cap = dailyCapFor(settings, job);
     if (appliedToday >= cap) {
+      await updateJob(job.jobId, { error: `Not opened yet: the ${jobPlatform(job)} daily cap (${cap}) was reached - tried again in the next run` });
       await log('company-apply', `Daily cap reached for ${jobPlatform(job)} (${appliedToday}/${cap}) - leaving the rest`, { jobId: job.jobId });
       continue;
     }

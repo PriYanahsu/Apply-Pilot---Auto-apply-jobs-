@@ -68,6 +68,8 @@ function waitForTabComplete(tabId: number): Promise<void> {
 export async function navigateWorkerTab(url: string): Promise<string> {
   const tabId = await getWorkerTabId();
   const loaded = waitForTabComplete(tabId);
+  // If the update itself fails (tab closed), `loaded` must not reject later with nobody listening.
+  loaded.catch((error) => console.log('[workerTab] load wait ended', url, error));
   await chrome.tabs.update(tabId, { url });
   try {
     await loaded;

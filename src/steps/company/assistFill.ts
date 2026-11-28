@@ -53,9 +53,12 @@ export async function assistFillTab(tabId: number, jobId?: string): Promise<stri
   const form = await client.send({ type: 'CO_WAIT_READY', timeoutMs: COMPANY_PAGE_READY_TIMEOUT_MS / 3 }, companyFormSchema, job.jobId);
   if (form.page !== 'form') return PAGE_HELP[form.page] ?? PAGE_HELP.unknown!;
   await log('assist-fill', `Filling ${form.fields.length} questions on ${hostOfUrl(url)}`, { jobId: saved?.jobId });
-  const qa: QaItem[] = [];
+  // Keep the job's earlier answers (other pages / runs): this page's answers are added, not swapped in.
+  const qa: QaItem[] = [...(saved?.qa ?? [])];
+  const before = qa.length;
   const stopped = await fillCompanyPage(form, job, settings, profile, qa, client, 'assist-fill');
-  const filled = `Filled ${qa.length} question${qa.length === 1 ? '' : 's'}.`;
+  const count = qa.length - before;
+  const filled = `Filled ${count} question${count === 1 ? '' : 's'}.`;
   if (stopped) return `${filled} Please answer "${stopped.question}" yourself (${stopped.reason}). Then check the page and click Next / Submit.`;
   return `${filled} Check the page, then click Next / Submit yourself. On the next page, press "Fill this page" again.`;
 }

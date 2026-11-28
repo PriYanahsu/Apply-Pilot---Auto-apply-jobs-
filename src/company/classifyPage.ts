@@ -14,8 +14,10 @@ import type { CompanyField, CompanyForm, CompanyPageKind } from '../shared/messa
 import type { AtsAdapter } from './adapters';
 import { cleanText, deepQueryAll, findClickableByText, firstVisible, isVisible, pageText as readPageText } from './dom';
 
-const SUCCESS_TEXT = /thank you for (applying|your application|your interest in)|thanks for applying|application (has been |was )?(successfully )?(submitted|received|sent|completed)|successfully (submitted|applied)|we (have )?received your application|you have (successfully )?applied|your application is (complete|on its way)/i;
-const SUCCESS_PATH = /\/(thanks|thank-you|thankyou|confirmation|submitted|application_confirmation|success|applied)(\/|$|\?)/i;
+// Not "thank you for your interest in": job pages greet visitors with it before anything is sent.
+const SUCCESS_TEXT = /your response has been recorded|you('ve| have) already responded|thank you for (applying|your application)|thanks for applying|application (has been |was )?(successfully )?(submitted|received|sent|completed)|successfully (submitted|applied)|we (have )?received your application|you have (successfully )?applied|your application is (complete|on its way)/i;
+// /formResponse = Google Forms after Submit (its message can be anything the form owner wrote).
+const SUCCESS_PATH = /\/(thanks|thank-you|thankyou|confirmation|submitted|application_confirmation|success|applied|formResponse)(\/|$|\?)/i;
 const CLOSED_TEXT = /no longer (available|accepting|open|active)|position (has been )?(filled|closed)|job (posting )?(is |has )?(closed|expired|been removed)|this job has expired|job not found|page not found|requisition (is )?(closed|no longer)|not accepting applications/i;
 const OTP_TEXT = /verification code|enter (the |your )?(otp|code|pin)|one[- ]time (password|code|passcode)|we('ve| have) sent (a |you a )?(code|otp)|verify your (email|phone|mobile)/i;
 const ASSESSMENT_TEXT = /\b(start|begin|take) (the |your )?(online )?(test|assessment|challenge|quiz)\b|hackerrank|hirevue|codility|mettl|testgorilla|codesignal|imocha/i;
@@ -37,14 +39,18 @@ export interface ApplyControl {
   choice: boolean; // an "Apply manually" chooser button rather than the first "Apply"
 }
 
+/** "Apply with LinkedIn / Indeed..." - checked on the visible text AND the aria-label / title (icon-only buttons). */
+function neverClick(element: HTMLElement): boolean {
+  return NEVER_CLICK.test(`${cleanText(element.textContent)} ${element.getAttribute('aria-label') ?? ''} ${element.getAttribute('title') ?? ''}`);
+}
+
 export function findApplyControl(doc: Document, adapter: AtsAdapter | null): ApplyControl | null {
-  const acceptable = (element: HTMLElement | null): element is HTMLElement => Boolean(element) && !NEVER_CLICK.test(cleanText(element?.textContent));
-  const choice = findClickableByText(doc, APPLY_CHOICE_TEXTS);
-  if (acceptable(choice)) return { element: choice, choice: true };
-  const own = adapter ? firstVisible(doc, adapter.applySelectors) : null;
-  if (acceptable(own)) return { element: own, choice: false };
-  const byText = findClickableByText(doc, APPLY_TEXTS);
-  if (acceptable(byText)) return { element: byText, choice: false };
+  const choice = findClickableByText(doc, APPLY_CHOICE_TEXTS, neverClick);
+  if (choice) return { element: choice, choice: true };
+  const own = adapter ? adapter.applySelectors.flatMap((selector) => deepQueryAll<HTMLElement>(doc, selector)).find((element) => isVisible(element) && !neverClick(element)) : undefined;
+  if (own) return { element: own, choice: false };
+  const byText = findClickableByText(doc, APPLY_TEXTS, neverClick);
+  if (byText) return { element: byText, choice: false };
   return null;
 }
 
@@ -58,7 +64,7 @@ function successHeading(doc: Document, adapter: AtsAdapter | null): string {
   return '';
 }
 
-function visibleCaptcha(doc: Document): boolean {
+export function visibleCaptcha(doc: Document): boolean {
   return CAPTCHA_SELECTORS.some((selector) => deepQueryAll<HTMLElement>(doc, selector).some((element) => {
     if (element.closest('.grecaptcha-badge')) return false;
     // An invisible reCAPTCHA is on many forms for scoring only; a captcha you must solve is at least 40 px high.

@@ -12,7 +12,7 @@ import { db, getSettings, todayDateString } from '../../../db/database';
 import type { Settings } from '../../../db/types';
 import { todaysSearchProgress } from '../../../steps/3-searchJobs';
 import { todaysLinkedInSearchProgress } from '../../../steps/linkedin/li-3-searchJobs';
-import { PLATFORM_NAMES, platformLimits, savePlatformLimits } from '../platform';
+import { hardDailyCap, PLATFORM_NAMES, platformLimits, savePlatformLimits } from '../platform';
 import { sendToBackground, type PanelCommand } from '../../../shared/messages';
 import { Icon } from '../icons';
 import type { TabProps } from '../navigation';
@@ -24,21 +24,23 @@ import RunProgress from './run/RunProgress';
 import SetupChecklist from './run/SetupChecklist';
 import { usePlatform } from '../usePlatform';
 
-/** The three numbers you change most, for the selected site: jobs to find, match score to apply, applies per run. */
+/** The numbers you change most, for the selected site: jobs to find, match score to apply, applies per run and per day. */
 function RunLimits({ settings }: { settings: Settings }) {
   const limits = platformLimits(settings);
   const [jobsText, setJobsText] = useState(String(limits.maxNewJobsPerRun));
   const [scoreText, setScoreText] = useState(String(limits.minScore));
   const [appliesText, setAppliesText] = useState(String(Math.min(limits.maxAppliesPerRun, limits.dailyCap)));
+  const [capText, setCapText] = useState(String(limits.dailyCap));
+  const hardCap = hardDailyCap(settings.platform);
 
-  function save(text: string, setText: (value: string) => void, min: number, max: number, key: 'maxNewJobsPerRun' | 'minScore' | 'maxAppliesPerRun') {
+  function save(text: string, setText: (value: string) => void, min: number, max: number, key: 'maxNewJobsPerRun' | 'minScore' | 'maxAppliesPerRun' | 'dailyCap') {
     const value = Math.min(Math.max(Number(text) || min, min), max);
     setText(String(value));
     savePlatformLimits(settings, { [key]: value });
   }
 
   return (
-    <div className="mt-3 grid grid-cols-3 gap-2">
+    <div className="mt-3 grid grid-cols-2 gap-2">
       <label className="block">
         <span className="mb-1 block text-[11px] leading-tight font-medium text-slate-600">Jobs to find<br />(max {MAX_NEW_JOBS_PER_RUN_LIMIT})</span>
         <input type="number" min={1} max={MAX_NEW_JOBS_PER_RUN_LIMIT} step={10} value={jobsText}
@@ -53,6 +55,11 @@ function RunLimits({ settings }: { settings: Settings }) {
         <span className="mb-1 block text-[11px] leading-tight font-medium text-slate-600">Max applies<br />per run (≤ {limits.dailyCap})</span>
         <input type="number" min={1} max={limits.dailyCap} value={appliesText}
           onChange={(event) => setAppliesText(event.target.value)} onBlur={() => save(appliesText, setAppliesText, 1, limits.dailyCap, 'maxAppliesPerRun')} />
+      </label>
+      <label className="block">
+        <span className="mb-1 block text-[11px] leading-tight font-medium text-slate-600">Max applies<br />per day (≤ {hardCap})</span>
+        <input type="number" min={1} max={hardCap} value={capText}
+          onChange={(event) => setCapText(event.target.value)} onBlur={() => save(capText, setCapText, 1, hardCap, 'dailyCap')} />
       </label>
     </div>
   );
@@ -98,7 +105,7 @@ export default function RunTab({ goTo }: TabProps) {
 
   async function startFresh() {
     const site = PLATFORM_NAMES[platform];
-    const ok = confirm(`Start fresh on ${site}?\n\n- Stops the current ${site} run\n- Clears jobs that are found / read / scored / queued / waiting / failed\n- Clears today's searches\n\nApplied jobs are kept, so nothing is applied to twice.`);
+    const ok = confirm(`Start fresh on ${site}?\n\n- Stops the current ${site} run\n- Clears jobs that are found / read / scored / queued / failed\n- Clears today's searches\n\nApplied jobs, jobs you skipped and jobs waiting for your answer (Review) are kept, so nothing is applied to twice.`);
     if (!ok) return;
     setError('');
     try {

@@ -37,13 +37,16 @@ export async function handleJobError(runId: number, jobId: string, step: string,
   await updateJob(jobId, { status: 'failed', error: message });
   await bumpCounter(runId, 'failed');
   await log(step, `FAILED: ${message}`, { jobId, level: 'error' });
+  await countSelectorFailure(runId, error, jobId.startsWith('li-') ? 'LinkedIn' : 'Naukri');
+}
 
+/** Counts a SELECTOR_MISSING towards the "3 in a row" stop (§11); other errors are ignored here. */
+export async function countSelectorFailure(runId: number, error: unknown, site: 'Naukri' | 'LinkedIn'): Promise<void> {
   if (errorCode(error) !== 'SELECTOR_MISSING') return;
   const run = await loadRun(runId);
   const streak = run.counters.selectorFailStreak + 1;
   await setCounter(runId, 'selectorFailStreak', streak);
   if (streak >= SELECTOR_FAILURES_BEFORE_STOP) {
-    const site = jobId.startsWith('li-') ? 'LinkedIn' : 'Naukri';
     throw makeError('TOO_MANY_SELECTOR_FAILURES', `${streak} pages in a row could not be read - ${site}'s layout probably changed. Check More > Debug > Snapshots.`);
   }
 }

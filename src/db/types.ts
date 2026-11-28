@@ -235,6 +235,7 @@ export interface Job {
   qa?: QaItem[];
   pendingQuestion?: { question: string; inputType: string; options: string[] };
   applyStartedRunId?: number; // set just before clicking Apply, so a resumed run knows it clicked
+  companySubmitRunId?: number; // company site: set just before a click that may submit; cleared once the outcome is known
   lastDryRunId?: number;      // dry-run already "applied" this job in this run
   autoRetryDate?: string;     // 'YYYY-MM-DD' a needs_review job was automatically retried
   companyHost?: string;       // host of the company application page (e.g. acme.wd5.myworkdayjobs.com)

@@ -48,13 +48,18 @@ async function inject(tabId: number): Promise<void> {
   }
 }
 
-/** The frame with the most form controls; the page itself unless an iframe clearly holds the form. */
-async function formFrame(tabId: number): Promise<number> {
+/**
+ * The frame with the most form controls; the page itself unless an iframe clearly holds the form.
+ * Once an iframe held the form it is kept while it exists: after Submit it shows "Thank you" with no inputs,
+ * and switching to the outer careers page (with its "Apply" button) would hide the proof and could re-apply.
+ */
+async function formFrame(tabId: number, keptFrame: number | undefined): Promise<number> {
   try {
     const results = await chrome.scripting.executeScript({
       target: { tabId, allFrames: true },
       func: () => document.querySelectorAll('input:not([type="hidden"]):not([type="search"]), select, textarea, button[aria-haspopup="listbox"]').length,
     });
+    if (keptFrame !== undefined && results.some((result) => result.frameId === keptFrame)) return keptFrame;
     const top = results.find((result) => result.frameId === 0);
     const best = results.reduce((winner, result) => ((result.result as number) > (winner.result as number) ? result : winner), top ?? results[0]!);
     const topCount = (top?.result as number | undefined) ?? 0;
@@ -75,6 +80,7 @@ async function waitForTabReady(tabId: number): Promise<void> {
 }
 
 function makeClient(getTab: () => Promise<number>, step: string): CompanyClient {
+  let keptFrame: number | undefined;
   return {
     tabId: getTab,
     async send<T>(command: CompanyCommand, schema: z.ZodType<T>, jobId?: string): Promise<T> {
@@ -82,7 +88,8 @@ function makeClient(getTab: () => Promise<number>, step: string): CompanyClient 
       for (let attempt = 1; ; attempt += 1) {
         try {
           await inject(tabId);
-          const frameId = await formFrame(tabId);
+          const frameId = await formFrame(tabId, keptFrame);
+          if (frameId !== 0) keptFrame = frameId;
           return await sendToContent(command, schema, { step, jobId, tabId, frameId });
         } catch (error) {
           // The page was still loading (or navigated) when we injected: wait for it, inject again, once.

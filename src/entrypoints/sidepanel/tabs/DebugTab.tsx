@@ -10,6 +10,7 @@ import { getSettings, saveSettings } from '../../../db/database';
 import { buildDebugReport } from '../../../db/exportImport';
 import type { StepName } from '../../../db/types';
 import { sendToBackground, type PanelCommand } from '../../../shared/messages';
+import { PLATFORM_NAMES, platformLimits, savePlatformLimits } from '../platform';
 import { Button, Message, Section, Toggle } from '../ui';
 import LogsViewer from './debug/LogsViewer';
 import { AiCallsList, SnapshotsList } from './debug/EvidenceLists';
@@ -51,7 +52,7 @@ export default function DebugTab() {
         <Button kind="primary" icon="copy" onClick={copyReport}>Copy debug report</Button>
       </Section>
       <Section title="Modes">
-        <Toggle checked={settings.dryRun} onChange={(dryRun) => saveSettings({ dryRun })} label="Test mode" description='Do everything except the final Apply click (logs "WOULD APPLY").' />
+        <Toggle checked={platformLimits(settings).dryRun} onChange={(dryRun) => savePlatformLimits(settings, { dryRun })} label={`Test mode (${PLATFORM_NAMES[settings.platform]})`} description={`Do everything on ${PLATFORM_NAMES[settings.platform]} except the final Apply / Submit click (logs "WOULD APPLY").`} />
         <Toggle checked={settings.debugMode} onChange={(debugMode) => saveSettings({ debugMode })} label="Record AI calls" description="Save every Gemini prompt and response below." />
       </Section>
       <Section title="Run one step" description="Test a single step without running everything.">

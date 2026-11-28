@@ -41,7 +41,9 @@ function contentSnapshot(): string {
 }
 
 function securityCheckShown(): boolean {
-  return location.pathname.includes('/checkpoint/') || LI_TEXT.securityCheck.test(visibleText(document.body).slice(0, 5_000));
+  // "Security Verification | LinkedIn": only the part before " | " is the page's own title.
+  if (location.pathname.includes('/checkpoint/') || LI_TEXT.securityCheck.test(document.title.split('|')[0]!.trim())) return true;
+  return liQueryAll(document, 'securityHeading').some((heading) => LI_TEXT.securityCheck.test(visibleText(heading)));
 }
 
 async function handleCommand(command: LinkedInCommand | { type: 'PING' }): Promise<CommandResult<unknown>> {

@@ -13,6 +13,7 @@ import {
   findButtonByText, humanClick, makeError, pageTextIncludes, queryVisible, waitForCondition,
 } from './domHelpers';
 import type { ApplyResult } from '../shared/messages';
+import { forgetOpenedAddress } from './readAcpPage';
 
 // Text that was already on the page BEFORE we clicked can't be proof that our click worked.
 let successTextBeforeClick = false;
@@ -21,6 +22,7 @@ let limitTextBeforeClick = false;
 export async function clickCompanySite(): Promise<{ clicked: boolean }> {
   const button = queryVisible(document, 'companySiteButton') ?? findButtonByText(BUTTON_TEXT.companySite, false);
   if (!button) return { clicked: false };
+  forgetOpenedAddress(); // only the address Naukri opens after THIS click may count
   await humanClick(button);
   return { clicked: true };
 }

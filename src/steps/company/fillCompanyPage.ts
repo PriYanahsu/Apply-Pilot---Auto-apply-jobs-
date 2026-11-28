@@ -26,8 +26,9 @@ import {
 } from '../../shared/messages';
 import { randomDelay } from '../../shared/sleep';
 import {
-  blockIndexes, CONTACT_IDENTITIES, identifyField, isEeoField, ruleAnswerForField, type FieldContext, type FieldIdentity,
+  blockIndexes, CONTACT_IDENTITIES, identifyField, isEeoField, isSensitiveIdField, ruleAnswerForField, type FieldContext, type FieldIdentity,
 } from '../../company/fieldAnswers';
+import { CONSENT_LABEL } from '../../company/readApplyForm';
 import { needsExplanation, resolveAnswer, shortenAnswer, validateAgainstOptions } from '../8-answerScreening';
 
 const INPUT_TYPE_FOR_KIND: Record<CompanyField['kind'], ChatInputType> = {
@@ -56,6 +57,17 @@ interface PageContext {
 }
 
 type Answer = { answer: string[]; source: QaItem['source'] };
+
+/** A consent / agreement question in any shape: a single tick box, or Yes / No radios and dropdowns. */
+function isConsentField(field: CompanyField): boolean {
+  return field.kind === 'consent' || CONSENT_LABEL.test(field.label) || /\bconsent\b/i.test(field.label);
+}
+
+/** Questions the AI never answers: diversity (your Setup choice only), consent (only when allowed), IDs / bank / passwords. */
+function aiMayAnswer(field: CompanyField, settings: Settings): boolean {
+  if (isEeoField(field) || isSensitiveIdField(field)) return false;
+  return !isConsentField(field) || (field.kind !== 'consent' && settings.externalApply.autoConsent);
+}
 
 function needsAnswer(field: CompanyField): boolean {
   return field.kind !== 'resume' && (field.error !== '' || field.value.length === 0);
@@ -176,7 +188,7 @@ async function batchAnswers(fields: CompanyField[], ctx: PageContext): Promise<M
       const field = fields.find((candidate) => candidate.key === item.key);
       if (!field || item.answer.length === 0) continue;
       const hasOptions = field.options.length > 0;
-      const minimum = !field.required ? OPTIONAL_MIN_CONFIDENCE : hasOptions ? 0.01 : MIN_ANSWER_CONFIDENCE;
+      const minimum = field.required ? MIN_ANSWER_CONFIDENCE : OPTIONAL_MIN_CONFIDENCE;
       if (item.confidence < minimum) continue;
       const valid = hasOptions ? validateAgainstOptions(item.answer, field.options) : item.answer.map((text) => shortenAnswer(text, maxCharsFor(field, identifyField(field))));
       if (!valid || valid.length === 0 || valid.every((text) => !text)) continue;
@@ -205,7 +217,9 @@ async function fillOne(field: CompanyField, answer: Answer, ctx: PageContext, co
     // The answer was not one of the real choices (a dropdown we could not read before): choose again from them.
     const withOptions = { ...field, options: result.options };
     const ruled = ruleAnswerForField(withOptions, contextFor);
-    const retry = ruled ? { answer: ruled, source: 'rules' as const } : await singleAnswer(withOptions, result.options, ctx);
+    // An optional question, or one the AI may not answer, is not worth a guess: it stays empty / goes to you.
+    const mayAsk = field.required && aiMayAnswer(field, ctx.settings);
+    const retry = ruled ? { answer: ruled, source: 'rules' as const } : mayAsk ? await singleAnswer(withOptions, result.options, ctx) : { problem: `"${answer.answer.join(', ')}" is not one of the choices, and this question is not sent to the AI` };
     if ('problem' in retry) {
       if (!field.required) return null;
       return { question: field.label, inputType: INPUT_TYPE_FOR_KIND[field.kind], options: result.options, reason: retry.problem };
@@ -246,12 +260,13 @@ export async function fillCompanyPage(
   const forAi: CompanyField[] = [];
   for (const [index, field] of fields.entries()) {
     if (!needsAnswer(field)) continue;
+    if (isSensitiveIdField(field)) continue; // never filled - a required one stops below
     const identity = identifyField(field);
     const saved = await savedAnswer(field);
     if (saved) { answers.set(field.key, saved); continue; }
     const ruled = !manual || (identity && CONTACT_IDENTITIES.has(identity)) || isEeoField(field) ? ruleAnswerForField(field, contextAt(index)) : null;
     if (ruled) { answers.set(field.key, { answer: ruled, source: 'rules' }); continue; }
-    if (isEeoField(field) || field.kind === 'consent' || manual) continue;
+    if (!aiMayAnswer(field, settings) || manual) continue;
     forAi.push(field);
   }
 
@@ -266,8 +281,10 @@ export async function fillCompanyPage(
     let answer = answers.get(field.key);
     if (!answer) {
       if (!field.required) continue;
-      if (field.kind === 'consent') return { question: field.label, inputType: 'checkbox', options: [], reason: 'A required agreement box. Turn on "Tick privacy / consent boxes" in Setup, or tick it yourself.' };
-      const single = manual && !isEeoField(field) ? { problem: 'Manual mode: waiting for your answer in the Review tab' } : await singleAnswer(field, field.options, ctx);
+      if (isSensitiveIdField(field)) return { question: field.label, inputType: INPUT_TYPE_FOR_KIND[field.kind], options: [], reason: 'This form asks for an ID number, bank detail or password. ApplyPilot never stores or fills these - fill it yourself on the site.' };
+      if (isConsentField(field) && !aiMayAnswer(field, settings)) return { question: field.label, inputType: INPUT_TYPE_FOR_KIND[field.kind], options: field.options, reason: 'A required agreement question. Turn on "Tick privacy / consent boxes" in Setup, or answer it yourself.' };
+      if (isEeoField(field)) return { question: field.label, inputType: INPUT_TYPE_FOR_KIND[field.kind], options: field.options, reason: 'A required diversity question with no "prefer not to say" choice. Diversity answers never come from the AI - answer it yourself.' };
+      const single = manual ? { problem: 'Manual mode: waiting for your answer in the Review tab' } : await singleAnswer(field, field.options, ctx);
       if ('problem' in single) return { question: field.label, inputType: INPUT_TYPE_FOR_KIND[field.kind], options: field.options, reason: single.problem };
       answer = single;
     }

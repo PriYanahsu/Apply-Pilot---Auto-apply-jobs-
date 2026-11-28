@@ -20,7 +20,7 @@ import { makeError } from '../shared/errors';
 import { log } from '../shared/log';
 import { sleep } from '../shared/sleep';
 import {
-  classifyFailure, cooldownFor, describeRestingModels, isResting, msUntilAnyModelReady, restModel, type FailureKind,
+  classifyFailure, cooldownFor, describeRestingModels, isResting, msUntilAnyModelReady, restModel, switchCooldownsToKey, type FailureKind,
 } from './modelCooldowns';
 
 export interface GeminiPrompt<T> {
@@ -77,6 +77,7 @@ interface FallbackResult {
 /** Walks the model list until one answers. Waits briefly if every model is only resting for a minute. */
 async function callWithFallback(apiKey: string, models: string[], body: object, promptName: string, jobId?: string, timeoutMs: number = GEMINI_TIMEOUT_MS): Promise<FallbackResult> {
   const failureKinds: FailureKind[] = [];
+  switchCooldownsToKey(apiKey);
   for (let round = 0; round <= GEMINI_MAX_WAIT_ROUNDS; round += 1) {
     for (const model of models) {
       if (isResting(model)) continue;
@@ -84,7 +85,7 @@ async function callWithFallback(apiKey: string, models: string[], body: object, 
       if (attempt.ok) return { text: attempt.text, model };
 
       const kind = classifyFailure(attempt.status, attempt.bodyText);
-      if (kind === 'bad_key') throw makeError('GEMINI_HTTP', `Gemini rejected the API key (HTTP ${attempt.status}). Check it in the Setup tab.`);
+      if (kind === 'bad_key') throw makeError('GEMINI_HTTP', `Gemini rejected the API key (HTTP ${attempt.status}): ${attempt.bodyText.slice(0, 160)}. Check the key (and that the Gemini API is enabled for its project) in the Setup tab.`);
       failureKinds.push(kind);
       const cooldownMs = cooldownFor(kind, attempt.bodyText);
       restModel(model, cooldownMs);

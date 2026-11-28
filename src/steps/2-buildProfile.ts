@@ -34,7 +34,9 @@ export async function buildProfile(): Promise<CandidateProfile> {
   const scraped = await sendToContent({ type: 'SCRAPE_PROFILE' }, naukriProfileSchema, { step: '2-profile' });
   const naukri = await askGemini(naukriProfileParserPrompt(scraped.fullText));
 
-  const profile = mergeProfile(resume, naukri, scraped, settings.resumeText);
+  // The row also holds the LinkedIn profile (li-2-buildProfile): keep it, or the two sites wipe each other.
+  const existing = await db.profile.get('main');
+  const profile = { ...mergeProfile(resume, naukri, scraped, settings.resumeText), ...(existing?.linkedin ? { linkedin: existing.linkedin } : {}) };
   await db.profile.put(profile);
   await prefillSearchSettings(profile);
   const known = Object.keys(profile.autoFacts).length;

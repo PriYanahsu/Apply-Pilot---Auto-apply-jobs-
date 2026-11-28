@@ -18,7 +18,7 @@ import type { CandidateProfile, Job, Platform, Settings } from '../db/types';
 import { parseExperienceRange } from '../matching/experienceRange';
 import { isJobTooOld, parsePostedText } from '../matching/postedDate';
 import { buildSearchUrl } from '../naukri/searchUrl';
-import { isRunLevelError } from '../orchestrator/jobFailures';
+import { countSelectorFailure, isRunLevelError, resetSelectorStreak } from '../orchestrator/jobFailures';
 import { bumpCounter, checkpoint, loadRun, WAIT_REASONS, waitWithCheckpoints } from '../orchestrator/runState';
 import { navigateWorkerTab, sendToContent } from '../orchestrator/workerTab';
 import { errorMessage, makeError } from '../shared/errors';
@@ -158,13 +158,15 @@ async function searchAllPages(runId: number, combo: SearchCombo, settings: Setti
     const result = await searchOnePageSafely(runId, task, settings, left.keyword);
     if (result === 'goal_reached') return (await room()).run <= 0 ? 'run_full' : 'keyword_full';
     if (result === 'no_more_results') break;
+    // A page that failed to load is NOT "no more results": leave this search open so a later run retries it.
+    if (result === 'page_failed') return 'keyword_full';
     await waitWithCheckpoints(runId, randomBetween(DELAY_BETWEEN_PAGES_MS.min, DELAY_BETWEEN_PAGES_MS.max), WAIT_REASONS.betweenSearchPages);
   }
   await markSearched({ keyword: combo.keyword, location: combo.location, page: 0 }, 0, 'no more results today');
   return 'exhausted';
 }
 
-type PageResult = 'goal_reached' | 'no_more_results' | 'continue';
+type PageResult = 'goal_reached' | 'no_more_results' | 'continue' | 'page_failed';
 
 /** One results page. Problems with this page are logged and skipped; only run-level errors stop the run. */
 async function searchOnePageSafely(runId: number, task: SearchTask, settings: Settings, roomLeft: number): Promise<PageResult> {
@@ -173,13 +175,14 @@ async function searchOnePageSafely(runId: number, task: SearchTask, settings: Se
     // Stopped mid-page at the goal: leave this page unmarked so the next run finishes it (duplicates are skipped).
     if (stoppedEarly) return 'goal_reached';
     await markSearched(task, freshCount, 'searched');
+    await resetSelectorStreak(runId);
     // Naukri shows an empty page after the last page of results.
     return cardCount === 0 ? 'no_more_results' : 'continue';
   } catch (error) {
     if (isRunLevelError(error)) throw error;
-    await log('3-search', `Skipping "${task.keyword}" ${task.location || 'anywhere'} page ${task.page}: ${errorMessage(error)} - moving to the next search`, { level: 'warn' });
-    await markSearched(task, 0, `skipped: ${errorMessage(error)}`);
-    return 'no_more_results';
+    await log('3-search', `Skipping "${task.keyword}" ${task.location || 'anywhere'} page ${task.page}: ${errorMessage(error)} - moving to the next search (retried next run)`, { level: 'warn' });
+    await countSelectorFailure(runId, error, 'Naukri'); // a changed search layout must stop the run, not "find 0 jobs"
+    return 'page_failed';
   }
 }
 

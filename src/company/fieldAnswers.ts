@@ -111,6 +111,14 @@ function looksLikeSentence(label: string): boolean {
   return /\?\s*$/.test(label) || label.length > 70;
 }
 
+// Government IDs, bank details and passwords are never stored and never filled (EXTERNAL_APPLY_PLAN 5.13).
+// "Pan India" (all over India) is not a PAN number.
+const SENSITIVE_ID = /aadhaa?r|\bpan\b(?!\s*-?\s*india)|permanent account number|passport\s*(number|no\b|#)|\bbank\b|\bifsc\b|account (number|no\b)|social security|\bssn\b|national (id|insurance)|\bpassword\b/i;
+
+export function isSensitiveIdField(field: Pick<CompanyField, 'label' | 'hints'>): boolean {
+  return SENSITIVE_ID.test(field.label) || SENSITIVE_ID.test(field.hints.replace(/[-_]/g, ' '));
+}
+
 /** What a field asks for, from its label (first) and its HTML hints; inside a work-history / education block too. */
 export function identifyField(field: Pick<CompanyField, 'label' | 'hints' | 'section' | 'kind'>): FieldIdentity | null {
   if (field.kind === 'consent') return 'consent';

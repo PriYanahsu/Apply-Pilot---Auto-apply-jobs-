@@ -10,13 +10,14 @@
 import { db, getSettings, jobPlatform, updateJob } from '../db/database';
 import type { Job, Settings } from '../db/types';
 import { isJobTooOld, parsePostedText } from '../matching/postedDate';
-import { handleJobError, resetSelectorStreak } from '../orchestrator/jobFailures';
+import { handleJobError, isRunLevelError, resetSelectorStreak } from '../orchestrator/jobFailures';
 import { bumpCounter, checkpoint, waitWithCheckpoints } from '../orchestrator/runState';
 import { DELAY_BETWEEN_JOB_PAGES_MS } from '../config';
 import { randomBetween } from '../shared/sleep';
 import { navigateWorkerTab, sendToContent } from '../orchestrator/workerTab';
 import { log } from '../shared/log';
-import { jobDetailSchema } from '../shared/messages';
+import { jobApiLinkSchema, jobDetailSchema } from '../shared/messages';
+import { errorMessage } from '../shared/errors';
 
 export async function enrichJobs(runId: number): Promise<void> {
   const jobs = (await db.jobs.where('status').equals('passed_filters').toArray()).filter((job) => jobPlatform(job) === 'naukri');
@@ -50,7 +51,9 @@ async function enrichOneJob(runId: number, job: Job): Promise<void> {
   // Freshness gate #2: the detail page date is more precise than the card. Fall back to the card date.
   const detailPostedAt = parsePostedText(detail.postedText);
   const postedAt = detailPostedAt ?? job.postedAt;
-  if (isJobTooOld(postedAt, settings.maxJobAgeDays)) {
+  // "30+ days ago" has no exact date (parse gives null): it is always too old, never "fall back to the card".
+  const thirtyPlus = /30\s*\+/.test(detail.postedText);
+  if (thirtyPlus || isJobTooOld(postedAt, settings.maxJobAgeDays)) {
     await updateJob(job.jobId, { status: 'stale', postedAt, filterReason: `Detail page says posted "${detail.postedText}"` });
     await log('5-enrich', `Stale on detail page ("${detail.postedText}")`, { jobId: job.jobId });
     return;
@@ -75,13 +78,27 @@ async function enrichOneJob(runId: number, job: Job): Promise<void> {
 
   if (detail.applyType === 'external') {
     // Scored with the other jobs, then applied in COMPANY_APPLYING after the Naukri queue is empty.
-    await updateJob(job.jobId, { ...changes, status: 'enriched', companySite: true, ...(detail.companyUrl ? { companyUrl: detail.companyUrl } : {}) });
-    await log('5-enrich', 'Company-site job - will be scored, then applied after Naukri if the site is Greenhouse, Lever, or Ashby', { jobId: job.jobId });
+    // The company link is read NOW from Naukri's job data, so that step opens the company site directly.
+    const companyUrl = detail.companyUrl || await companyLinkFromJobData(job.jobId);
+    await updateJob(job.jobId, { ...changes, status: 'enriched', companySite: true, ...(companyUrl ? { companyUrl } : {}) });
+    await log('5-enrich', companyUrl ? `Company-site job - link saved: ${companyUrl}` : 'Company-site job - link not in Naukri\'s data; it is read by clicking later', { jobId: job.jobId });
   } else if (detail.applyType === 'already_applied') {
     await updateJob(job.jobId, { ...changes, status: 'already_applied' });
     await log('5-enrich', 'Already applied on Naukri', { jobId: job.jobId });
   } else {
     await updateJob(job.jobId, { ...changes, status: 'enriched' });
     await log('5-enrich', `Enriched (${skills.length} skills, ${detail.description.length} chars JD)`, { jobId: job.jobId });
+  }
+}
+
+/** The company's apply link from Naukri's own job data (no click on Naukri). Empty when Naukri does not say. */
+export async function companyLinkFromJobData(jobId: string): Promise<string> {
+  try {
+    const { url } = await sendToContent({ type: 'READ_JOB_API_LINK', jobId }, jobApiLinkSchema, { step: '5-enrich', jobId });
+    return url;
+  } catch (error) {
+    if (isRunLevelError(error)) throw error;
+    await log('5-enrich', `Could not read the company link from Naukri's job data: ${errorMessage(error)}`, { jobId, level: 'warn' });
+    return '';
   }
 }

@@ -35,6 +35,8 @@ export type ContentCommand =
   | { type: 'SCRAPE_PROFILE' }
   | { type: 'CLICK_APPLY' }
   | { type: 'CLICK_COMPANY_SITE' }
+  | { type: 'READ_ACP_LINK' }
+  | { type: 'READ_JOB_API_LINK'; jobId: string }
   | { type: 'DETECT_APPLY_RESULT'; timeoutMs: number }
   | { type: 'READ_CHATBOT' }
   | { type: 'ANSWER_CHATBOT'; answer: string | string[]; inputType: ChatInputType; send: boolean }
@@ -213,6 +215,7 @@ export const companyFormSchema = z.object({
   primaryButton: z.enum(['submit', 'review', 'next']).nullable(),
   addButtons: z.array(z.object({ key: z.string(), kind: z.enum(['experience', 'education']), blocks: z.number() })),
   errors: z.array(z.string()),
+  captcha: z.boolean(),         // a captcha you must solve is visible (a form page can still be filled)
   successText: z.string(),      // the heading that proved success (saved on the job)
   pageText: z.string(),         // job description text on a job page (to keep a better description)
   signature: z.string(),
@@ -221,6 +224,8 @@ export type CompanyForm = z.infer<typeof companyFormSchema>;
 
 export const companyFillSchema = z.object({ filled: z.boolean(), options: z.array(z.string()) });
 export const optionsSchema = z.object({ options: z.array(z.string()) });
+export const acpLinkSchema = z.object({ url: z.string(), from: z.string() });
+export const jobApiLinkSchema = z.object({ url: z.string() });
 export const applyClickSchema = z.object({ clicked: z.boolean(), href: z.string(), opensNewTab: z.boolean(), text: z.string() });
 
 export const primaryClickSchema = z.object({ action: z.enum(['submit', 'review', 'next', 'none']), clicked: z.boolean() });

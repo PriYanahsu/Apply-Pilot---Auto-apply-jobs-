@@ -14,11 +14,12 @@ import { sleep } from '../shared/sleep';
 import { adapterFor } from './adapters';
 import { findApplyControl } from './classifyPage';
 import { cleanText, deepQueryAll, isVisible } from './dom';
-import { FIELD_KEY_ATTR, findPrimaryControl, formRoot, labelFor, readCompanyForm } from './readApplyForm';
+import { ariaChoiceText, FIELD_KEY_ATTR, findPrimaryControl, formRoot, labelFor, readCompanyForm } from './readApplyForm';
 
 const OPTIONS_WAIT_MS = 3_000;
 const SETTLE_MS = 700;
 const OPTION_SELECTOR = '[role="option"], [data-automation-id="promptOption"], [role="listbox"] li';
+const PLACEHOLDER_CHOICE = /^(choose|select|select one|select\.\.\.|please select)$/i;
 
 export interface FillResult {
   filled: boolean;
@@ -40,14 +41,20 @@ function blur(element: HTMLElement): void {
   element.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
 }
 
-async function chooseOptions(inputs: HTMLInputElement[], wanted: string[]): Promise<FillResult> {
-  const labels = inputs.map((input) => labelFor(input) || input.value);
+/** Native radios / checkboxes, or ARIA ones (<div role="radio" aria-checked> in Google Forms). */
+function isChecked(choice: HTMLElement): boolean {
+  return choice instanceof HTMLInputElement ? choice.checked : choice.getAttribute('aria-checked') === 'true';
+}
+
+async function chooseOptions(choices: HTMLElement[], wanted: string[]): Promise<FillResult> {
+  const labels = choices.map((choice) => (choice instanceof HTMLInputElement ? labelFor(choice) || choice.value : ariaChoiceText(choice)));
   for (const answer of wanted) {
     const match = bestOptionMatch(answer, labels);
-    const input = match === null ? undefined : inputs[labels.indexOf(match)];
-    if (!input) return { filled: false, options: labels };
-    if (!input.checked) await humanClick(optionLabel(input));
-    if (!input.checked) input.click();
+    const choice = match === null ? undefined : choices[labels.indexOf(match)];
+    if (!choice) return { filled: false, options: labels };
+    if (isChecked(choice)) continue;
+    await humanClick(choice instanceof HTMLInputElement ? optionLabel(choice) : choice);
+    if (!isChecked(choice)) choice.click();
   }
   return { filled: true, options: [] };
 }
@@ -89,7 +96,10 @@ function closeDropdown(trigger: HTMLElement): void {
 /** A button / div dropdown (Workday, React Select...): open it, pick the matching option, or report the real ones. */
 async function chooseCustomOption(trigger: HTMLElement, answer: string): Promise<FillResult> {
   await humanClick(trigger);
-  const options = await waitForOptions();
+  // Google Forms keeps the chosen option ("Choose") on screen while its list opens: give the list time to draw,
+  // and never count the placeholder as a choice.
+  if (trigger.getAttribute('role') === 'listbox') await sleep(SETTLE_MS);
+  const options = (await waitForOptions()).filter((option) => !PLACEHOLDER_CHOICE.test(cleanText(option.textContent)));
   const texts = options.map((option) => cleanText(option.textContent));
   const match = bestOptionMatch(answer, texts);
   const option = match === null ? undefined : options[texts.indexOf(match)];
@@ -102,7 +112,11 @@ async function chooseCustomOption(trigger: HTMLElement, answer: string): Promise
   return { filled: true, options: [] };
 }
 
-/** Type the answer, then pick the suggestion that matches it. With no matching suggestion the typed text stays. */
+/**
+ * Type the answer, then pick the suggestion that matches it. A box with no suggestion list keeps the typed text.
+ * Suggestions that don't match are never clicked (not even a lone "Other" / "No results"): they go back to the
+ * caller, which chooses again from them or leaves the question to you.
+ */
 async function chooseTypeahead(input: HTMLElement, answer: string): Promise<FillResult> {
   await fillText(input, answer);
   const options = await waitForOptions();
@@ -110,11 +124,15 @@ async function chooseTypeahead(input: HTMLElement, answer: string): Promise<Fill
   const texts = options.map((option) => cleanText(option.textContent));
   const match = bestOptionMatch(answer, texts)
     ?? texts.find((text) => text.toLowerCase().startsWith(answer.toLowerCase()))
-    ?? texts.find((text) => text.toLowerCase().includes(answer.toLowerCase()))
-    ?? (texts.length === 1 ? texts[0] : undefined);
+    ?? texts.find((text) => text.toLowerCase().includes(answer.toLowerCase()));
   const option = match === undefined || match === null ? undefined : options[texts.indexOf(match)];
-  if (option) await humanClick(option);
-  else closeDropdown(input);
+  if (!option) {
+    closeDropdown(input);
+    await fillText(input, ''); // an unmatched typed value is not left behind
+    blur(input);
+    return { filled: false, options: texts };
+  }
+  await humanClick(option);
   blur(input);
   return { filled: true, options: [] };
 }
@@ -131,8 +149,8 @@ export async function fillCompanyField(key: string, kind: CompanyField['kind'], 
   if (!first) throw makeError('SELECTOR_MISSING', `Form question ${key} disappeared`, 'field');
   if (kind === 'resume') throw makeError('UNKNOWN', 'A file upload is not a typed answer.');
   const value = answer[0] ?? '';
-  if (kind === 'radio' || kind === 'checkbox') return chooseOptions(elements as HTMLInputElement[], kind === 'checkbox' ? answer : [value]);
-  if (kind === 'consent') return tickConsent(first as HTMLInputElement);
+  if (kind === 'radio' || kind === 'checkbox') return chooseOptions(elements, kind === 'checkbox' ? answer : [value]);
+  if (kind === 'consent') return first instanceof HTMLInputElement ? tickConsent(first) : chooseOptions([first], [ariaChoiceText(first)]);
   if (kind === 'select') return chooseSelectOption(first as HTMLSelectElement, value);
   if (kind === 'custom_select') return chooseCustomOption(first, value);
   if (kind === 'typeahead') return chooseTypeahead(first, value);

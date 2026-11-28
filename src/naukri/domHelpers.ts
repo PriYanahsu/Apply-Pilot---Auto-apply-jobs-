@@ -159,5 +159,15 @@ function isVisibleCaptcha(element: HTMLElement): boolean {
 
 export function pageHasCaptcha(): boolean {
   const captchaElements = SEL.captcha.flatMap((selector) => Array.from(document.querySelectorAll<HTMLElement>(selector)));
-  return captchaElements.some(isVisibleCaptcha) || pageTextIncludes(CAPTCHA_TEXTS);
+  if (captchaElements.some(isVisibleCaptcha)) return true;
+  // A job description or search card may itself say "monitor unusual activity" (fraud / AML / SOC jobs):
+  // that is NOT a captcha, so job text is left out before looking for the captcha wording.
+  if (!document.body) return false;
+  // innerText (not a clone) so hidden templates don't count; job text is cut out of it.
+  let pageText = document.body.innerText;
+  [...SEL.jobHeader, ...SEL.jobDescription, ...SEL.cardDescription, ...SEL.searchCard].forEach((selector) => {
+    document.querySelectorAll<HTMLElement>(selector).forEach((node) => { pageText = pageText.replace(node.innerText, ' '); });
+  });
+  pageText = pageText.toLowerCase();
+  return CAPTCHA_TEXTS.some((text) => pageText.includes(text));
 }

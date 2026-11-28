@@ -164,15 +164,19 @@ How to answer common question types (confidence >= 0.8 when you follow these):
   (dates of birth in the format the question asks, else DD/MM/YYYY).
 - Combined skills ("Java Selenium", "React with TypeScript") -> years of the jobs where those were used together;
   if only one part was used, the years of that part. Never "0" when any part is in the work history.
-- OPTION questions (chips / radio / dropdown): ALWAYS pick the option that best matches the candidate's resume,
+- OPTION questions (chips / radio / dropdown) about the resume: pick the option that best matches it,
   e.g. "In which domain have you worked?" with options [BPM, IT Services, Technology] -> the one closest to their
-  employers / projects. Never refuse an option question; confidence = how well the option fits.
+  employers / projects; confidence = how well the option fits.
+- Questions the resume and profiles CANNOT know -> confidence 0 unless CANDIDATE FACTS (incl. notes) state it:
+  things the candidate owns or has (own laptop / PC, vehicle, two-wheeler, driving licence, internet / Wi-Fi),
+  and anything done outside this application (applied on a link, filled a Google form, registered on a portal,
+  took a test). A "Yes" / "Applied" there would be a false claim made in the candidate's name.
   If the question asks for several ("which of the following... are you familiar with", "select all"), return
   EVERY option that matches the resume, each exactly as written.
 - Open text questions ("Tell us about yourself", "Why should we hire you?", "Describe a project") -> 1-2 short
   sentences from the resume, max 35 words. Never a paragraph.
-${input.autoAnswerPreferences ? '- Willingness / preference questions (relocate, shifts, work from office, travel, immediate joining, bond, background check) -> "Yes" unless the facts say otherwise.\n' : ''}- Only a PERSONAL NUMBER that is absent everywhere (e.g. exact current salary, notice days) gets confidence 0 -
-  never invent those. Everything else must be answered.`,
+${input.autoAnswerPreferences ? '- Willingness / preference questions (relocate, shifts, work from office, travel, immediate joining, bond, background check) -> "Yes" unless the facts say otherwise.\n' : ''}- A PERSONAL NUMBER that is absent everywhere (e.g. exact current salary, notice days) gets confidence 0 -
+  never invent those. Everything the facts, resume or profiles support must be answered.`,
     user: `CANDIDATE FACTS:
 ${JSON.stringify(input.facts)}
 PROFILE SKILLS (years of use where known): ${profileSkillsText(input.profile)}
@@ -193,6 +197,9 @@ Return JSON: { "answer": string[], "confidence": number (0-1), "basis": "which f
       required: ['answer', 'confidence', 'basis'],
     },
     zodSchema: answerSchema,
+    // The re-check sends the WHOLE resume and both profiles (up to ~60,000 characters): flash-lite needs more than
+    // 30 s for that, and cutting it off rests the 500/day model and spends the 20/day ones instead.
+    long: input.fullDetail === true,
   };
 }
 

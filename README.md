@@ -100,7 +100,7 @@ Your key stays only in your own Chrome and is sent only to Google.
 | **Find & Apply** | Finds jobs and applies to the good matches |
 | **Apply queued** | Applies to jobs already found and scored as good matches |
 | **Pause / Resume / Stop** | Controls a run while it's going |
-| **Start fresh** | Clears today's searches so you can search again |
+| **Start fresh** | Clears today's searches and unfinished jobs so you can search again (applied, skipped and Review jobs are kept) |
 | Header dropdown | Switches between **Naukri** and **LinkedIn** |
 
 ## How searching works
@@ -122,6 +122,7 @@ Each job gets a score from 0 to 100:
 
 - **Keep Chrome open** while it runs. It works in a tab of its own, so don't close that tab.
 - **Review tab:** if a recruiter asks a question ApplyPilot can't answer, the job goes here. Type the answer once, and ApplyPilot remembers it for next time.
+- **"Kindly apply in the link: https://forms.gle/..."**: when a screening question sends you to a form (Google Forms and other web forms), ApplyPilot opens the link in a new tab, fills the form from your profile (never guessing), submits it and waits for "Your response has been recorded". Only then does it answer the chatbot "Applied", and it closes the tab. If the form needs a Google sign-in, has a captcha or asks something it can't answer, nothing is claimed and the job goes to **Review** with the reason. Test mode fills the form but never submits it. It needs **Setup → Company-site applications → Allow company websites** once (for docs.google.com).
 - **Captcha:** if Naukri shows a captcha, the run pauses. Solve it in the Naukri tab and click **Resume**.
 - **Company-website jobs** are applied last, after every Naukri and LinkedIn application. See [Company websites](#company-websites) below.
 - **"Gemini quota reached":** the free daily limit is used up. Try again tomorrow, or click **Resume** later.
@@ -151,7 +152,11 @@ The full specification is in [BUILD_PROMPT.md](BUILD_PROMPT.md).
   |---|---|
   | Per-minute rate limit (429) | the `retryDelay` Google sends back, or 60 s |
   | Daily rate limit (429) | until midnight Pacific time, when Google resets daily limits |
-  | Busy / 5xx / timeout | after one quick retry: 60 s |
+  | Busy / 5xx | after one quick retry: 60 s |
+  | Too slow (timeout) | 60 s, no retry (the next model is tried at once) |
+  | Key problem (invalid key, API not enabled for its project) | the run stops with the reason; nothing rests |
+
+  Rest times belong to the key: pasting a different key starts with every model ready.
   | Model not available for your key (404) | 24 h |
 
   The run pauses with "Gemini quota reached" only when **every** model is resting for more than about a minute. Press **Resume** later. **Test models** in the Setup tab shows which models work for your key right now. Each fallback appears in the logs under step `gemini`.
@@ -218,7 +223,7 @@ Safety rules that are always enforced:
 - **Applied means really applied:** after clicking Apply (and any screening questions), the job page is **reloaded**. The job is counted as applied only if Naukri's button now says "Applied"; otherwise it's marked `failed` with an explanation. **Jobs → Re-check "applied" jobs** re-verifies older ones and resets any that weren't really applied.
 - **Naukri's own match check:** on logged-in job pages Naukri shows ✓/✗ for Key skills, Location and Work experience. Jobs with ✗ for Location or Work experience are skipped by default (Setup tab), and Gemini sees the ✓/✗ when scoring.
 - **No guessing:** screening answers come only from saved answers, your facts, or Gemini with confidence ≥ 0.7. Otherwise the job goes to the **Review** tab.
-- **Pace (deliberately slow):** one tab, one job at a time, 3–6 s after each page load, 5–10 s between job pages, 25–50 s between applications, a 2–4 min break every 5 applies, and a daily cap (hard max 50). Change these in `src/config.ts`.
+- **Pace:** one tab, one job at a time, 2–4 s after each page load, 2–4 s between job pages, and a daily cap (hard max 50) set per site in **Run → Max applies per day**. Naukri has **no extra pause after an application** (your choice, `DELAY_BETWEEN_APPLIES_MS` in `src/config.ts`); if Naukri starts limiting you, set it to e.g. 8–15 s and a long break every 10.
 - **Captchas:** the run pauses and notifies you. Solve the captcha in the Naukri tab and press **Resume**.
 - **Company-site jobs:** applied only after the in-platform queues are empty, only with a stored score and reason, and counted as applied only when the company site shows its own success page. The same job already applied on another site is skipped.
 

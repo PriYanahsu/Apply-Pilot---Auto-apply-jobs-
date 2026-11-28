@@ -83,9 +83,9 @@ export const CHATBOT_ANSWER_TIMEOUT_MS = 45_000;            // ANSWER_CHATBOT ma
 
 export const MAX_TEXT_ANSWER_CHARS = 100;          // short questions: a few words (Naukri refused long typed answers, code 406)
 export const MAX_EXPLAIN_ANSWER_CHARS = 220;       // "describe / why / tell us about" questions: 1-2 sentences, never a paragraph
-export const MIN_ANSWER_CONFIDENCE = 0.5;            // free-text answers below this go to Review
-// Option questions (chips / radio / dropdown) accept the AI's best valid option at any confidence above 0:
-// picking the closest listed option can't invent anything.
+// Every AI screening answer (typed or a chosen option) needs this certainty, otherwise the job goes to Review (rule R5).
+// An option can state a fact too ("Do you have a valid work visa? Yes / No"), so options get no lower bar.
+export const MIN_ANSWER_CONFIDENCE = 0.7;
 export const FUZZY_QUESTION_MATCH_THRESHOLD = 0.85;
 export const DEAL_BREAKER_MAX_SCORE = 40;
 export const RULE_SCORE_WEIGHT = 0.35;

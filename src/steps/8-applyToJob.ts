@@ -52,7 +52,8 @@ export async function applyToJob(runId: number, job: Job, profile: CandidateProf
   const detail = await sendToContent({ type: 'SCRAPE_JOB_DETAIL' }, jobDetailSchema, { step: '8-apply', jobId: job.jobId });
   if (detail.applyType === 'already_applied') {
     // If WE clicked Apply in this run before the service worker restarted, this is our own application.
-    const ourApplication = job.applyStartedRunId === runId;
+    // Any run counts: the click may have happened in a run that was stopped or restarted since.
+    const ourApplication = job.applyStartedRunId !== undefined;
     await updateJob(job.jobId, ourApplication ? { status: 'applied', appliedAt: new Date().toISOString() } : { status: 'already_applied' });
     await log('8-apply', ourApplication ? 'Applied (confirmed after restart)' : 'Already applied on Naukri - skipping', { jobId: job.jobId });
     return ourApplication ? 'applied' : 'already_applied';
@@ -109,7 +110,10 @@ async function clickAndHandleResult(job: Job, settings: Settings, profile: Candi
   if (result.result === 'chatbot') {
     const screening = await answerScreening(job, settings, profile);
     qa = screening.qa;
-    if (screening.status !== 'applied') {
+    // "failed" here means the drawer closed without a success message. Naukri often closes it right after the
+    // last answer and THEN opens its confirmation page, so ask Naukri below before calling it failed.
+    if (screening.status === 'failed') await log('8-apply', `${screening.reason} - checking Naukri before deciding`, { jobId: job.jobId });
+    else if (screening.status !== 'applied') {
       await updateJob(job.jobId, { status: screening.status, error: screening.reason, qa, pendingQuestion: screening.pendingQuestion });
       await log('8-apply', `${screening.status}: ${screening.reason}`, { jobId: job.jobId, level: 'warn' });
       return screening.status;

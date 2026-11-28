@@ -4,7 +4,6 @@
  * CALLED BY: tabs/SetupTab.tsx
  */
 import { useLiveQuery } from 'dexie-react-hooks';
-import { HARD_MAX_DAILY_CAP } from '../../../../config';
 import { applyProfileEdits, db } from '../../../../db/database';
 import type { Settings } from '../../../../db/types';
 import { Field, Section } from '../../ui';
@@ -52,7 +51,6 @@ export default function SearchSettingsSection({ draft, change }: { draft: Settin
             {[1, 2, 3, 4, 5, 6, 7].map((days) => <option key={days} value={days}>{days === 1 ? '1 day' : `${days} days`}</option>)}
           </select>
         </Field>
-        <Field label={`Daily cap (max ${HARD_MAX_DAILY_CAP})`}><NumberInput value={draft.dailyCap} min={1} max={HARD_MAX_DAILY_CAP} onChange={(dailyCap) => change({ dailyCap })} /></Field>
       </div>
       <Field label="Skip a job when Naukri's own match score shows ✗ for…">
         <div className="flex flex-wrap gap-3 text-xs">

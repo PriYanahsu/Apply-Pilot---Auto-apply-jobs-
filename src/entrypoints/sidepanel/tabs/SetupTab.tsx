@@ -4,8 +4,7 @@
  *       Settings are edited as a local draft and written to the DB when you press Save.
  * CALLED BY: sidepanel/App.tsx
  */
-import { useEffect, useState } from 'react';
-import { HARD_MAX_DAILY_CAP } from '../../../config';
+import { useEffect, useRef, useState } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { db, getSettings, saveSettings } from '../../../db/database';
 import type { Settings } from '../../../db/types';
@@ -22,13 +21,14 @@ export type ChangeSettings = (changes: Partial<Settings>) => void;
 
 /**
  * The part of the settings this form saves. Settings changed elsewhere (Run / Debug tabs, the header switch,
- * profile corrections that save instantly) are left out: saving an old copy of them would undo those changes.
+ * profile corrections and the API key that save instantly, the daily-limit date the background sets) are left out:
+ * saving an old copy of them would undo those changes.
  */
 function formSettings(settings: Settings): Partial<Settings> {
   const {
-    dryRun: _dryRun, debugMode: _debugMode, minScore: _minScore, maxNewJobsPerRun: _maxNewJobs, maxAppliesPerRun: _maxApplies,
+    dryRun: _dryRun, debugMode: _debugMode, minScore: _minScore, maxNewJobsPerRun: _maxNewJobs, maxAppliesPerRun: _maxApplies, dailyCap: _dailyCap,
     platform: _platform, linkedin: _linkedin, answerMode: _answerMode, profileEdits: _profileEdits, resumeText: _resumeText, resumeFileName: _resumeFileName,
-    resumeFileData: _resumeFileData,
+    resumeFileData: _resumeFileData, geminiApiKey: _geminiApiKey, naukriLimitHitDate: _naukriLimitHitDate,
     ...form
   } = settings;
   return form;
@@ -53,6 +53,8 @@ function NextStep({ setup }: { setup: SetupStatus }) {
 export default function SetupTab() {
   const [draft, setDraft] = useState<Settings | null>(null);
   const [savedForm, setSavedForm] = useState('');
+  const savedFormRef = useRef('');
+  savedFormRef.current = savedForm;
   const [message, setMessage] = useState({ text: '', kind: 'info' as 'info' | 'error' | 'success' });
   const setup = useSetupStatus();
 
@@ -63,24 +65,35 @@ export default function SetupTab() {
     }).catch((error) => setMessage({ text: `Could not load settings: ${error}`, kind: 'error' }));
   }, []);
 
-  // Reading the profile (in the background) may pre-fill keywords / experience; pull those into the draft.
+  // Reading the profile (in the background) may pre-fill keywords / experience; pull those into the draft,
+  // but only into boxes you have not edited since the last save - your unsaved typing is never thrown away.
   const profileUpdatedAt = useLiveQuery(async () => (await db.profile.get('main'))?.updatedAt);
   useEffect(() => {
     if (!profileUpdatedAt) return;
     getSettings().then((saved) => {
-      setDraft((current) => (current ? { ...current, keywords: saved.keywords, experienceYears: saved.experienceYears } : saved));
-      setSavedForm((form) => (form ? JSON.stringify({ ...JSON.parse(form), keywords: saved.keywords, experienceYears: saved.experienceYears }) : form));
-    });
+      const baseline = savedFormRef.current ? JSON.parse(savedFormRef.current) as Partial<Settings> : null;
+      setDraft((current) => {
+        if (!current) return saved;
+        const untouched = (key: 'keywords' | 'experienceYears') => !baseline || JSON.stringify(current[key]) === JSON.stringify(baseline[key]);
+        return {
+          ...current,
+          ...(untouched('keywords') ? { keywords: saved.keywords } : {}),
+          ...(untouched('experienceYears') ? { experienceYears: saved.experienceYears } : {}),
+        };
+      });
+      if (baseline) setSavedForm(JSON.stringify({ ...baseline, keywords: saved.keywords, experienceYears: saved.experienceYears }));
+    }).catch((error) => setMessage({ text: `Could not reload settings: ${error}`, kind: 'error' }));
   }, [profileUpdatedAt]);
 
   if (!draft) return <p className="py-6 text-center text-xs text-slate-500">Loading…</p>;
-  const change: ChangeSettings = (changes) => setDraft({ ...draft, ...changes });
+  // Functional update: a slow "Write with AI" reply must not undo what you typed meanwhile.
+  const change: ChangeSettings = (changes) => setDraft((current) => (current ? { ...current, ...changes } : current));
   const unsaved = savedForm !== '' && JSON.stringify(formSettings(draft)) !== savedForm;
 
   async function save() {
     if (!draft) return;
     try {
-      const form = { ...formSettings(draft), dailyCap: Math.min(draft.dailyCap, HARD_MAX_DAILY_CAP) };
+      const form = formSettings(draft);
       await saveSettings(form);
       await sendToBackground({ type: 'UPDATE_DAILY_ALARM' });
       setDraft({ ...draft, ...form });

@@ -22,8 +22,11 @@ function hostOf(url: string): string {
   }
 }
 
+// Naukri, LinkedIn and Naukri's sister sites (linked from Naukri's menu): never a company's application page.
+const JOB_BOARD_DOMAINS = ['naukri.com', 'linkedin.com', 'ambitionbox.com', 'jobhai.com', 'shiksha.com', 'naukrigulf.com', 'iimjobs.com', 'hirist.tech', 'hirist.com'];
+
 function isJobBoardHost(host: string): boolean {
-  return host === 'naukri.com' || host.endsWith('.naukri.com') || host === 'linkedin.com' || host.endsWith('.linkedin.com');
+  return JOB_BOARD_DOMAINS.some((domain) => host === domain || host.endsWith(`.${domain}`));
 }
 
 export function detectAts(url: string): AtsName | null {

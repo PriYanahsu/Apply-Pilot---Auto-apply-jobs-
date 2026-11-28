@@ -12,6 +12,7 @@ import { LINKEDIN_DELAY_BETWEEN_FORM_PAGES_MS, LINKEDIN_FORM_TIMEOUT_MS, LINKEDI
 import { getSettings, saveSettings, todayDateString, updateJob } from '../../db/database';
 import type { CandidateProfile, Job, QaItem, Settings } from '../../db/types';
 import { isJobTooOld } from '../../matching/postedDate';
+import { checkpoint } from '../../orchestrator/runState';
 import { navigateWorkerTab, sendToContent } from '../../orchestrator/workerTab';
 import { makeError } from '../../shared/errors';
 import { log } from '../../shared/log';
@@ -40,12 +41,17 @@ export async function applyToLinkedInJob(runId: number, job: Job, profile: Candi
   await navigateWorkerTab(job.url);
   const detail = await sendToContent({ type: 'LI_SCRAPE_JOB' }, linkedInJobDetailSchema, context(job));
   if (detail.applyType !== 'easy_apply') {
+    // We may have pressed Submit before a restart (this run or an earlier one): then "Applied" is OUR application.
+    if (detail.applyType === 'already_applied' && job.applyStartedRunId !== undefined) {
+      await updateJob(job.jobId, { status: 'applied', appliedAt: new Date().toISOString(), error: undefined, pendingQuestion: undefined });
+      await log('li-8-apply', 'Applied (confirmed after restart: LinkedIn shows "Applied")', { jobId: job.jobId });
+      return 'applied';
+    }
     const status = detail.applyType === 'already_applied' ? 'already_applied' : detail.applyType === 'external' ? 'external' : 'closed';
     await updateJob(job.jobId, { status, ...(detail.applyType === 'external' ? { companySite: true, ...(detail.companyUrl ? { companyUrl: detail.companyUrl } : {}) } : {}) });
     await log('li-8-apply', `Not Easy Apply any more (${detail.applyType})`, { jobId: job.jobId });
     return status === 'external' ? 'external' : status === 'already_applied' ? 'already_applied' : 'failed';
   }
-  await updateJob(job.jobId, { applyStartedRunId: runId });
   try {
     return await walkThroughForm(runId, job, settings, profile);
   } catch (error) {
@@ -61,7 +67,9 @@ async function walkThroughForm(runId: number, job: Job, settings: Settings, prof
   let retriedErrors = false;
   for (let page = 1; page <= LINKEDIN_MAX_FORM_PAGES; page += 1) {
     if (form.limitReached) {
-      await saveSettings({ linkedin: { ...settings.linkedin, limitHitDate: todayDateString() } });
+      // Re-read: a Test/Live or limit change made in the side panel during this job must not be undone.
+      const latest = await getSettings();
+      await saveSettings({ linkedin: { ...latest.linkedin, limitHitDate: todayDateString() } });
       throw makeError('DAILY_LIMIT', "LinkedIn says today's Easy Apply limit is reached. Try again tomorrow.");
     }
     if (form.done || !form.open) return finishApplied(job, qa, form);
@@ -70,6 +78,10 @@ async function walkThroughForm(runId: number, job: Job, settings: Settings, prof
     const unanswered = await fillFormPage(form, job, settings, profile, qa);
     if (unanswered) return stopForReview(job, qa, unanswered);
 
+    // Stop / Pause pressed while this page was being filled: never go on to Next or Submit (the catch discards).
+    await checkpoint(runId);
+    // Live mode: from here on the click may be Submit, so a restart must treat "Applied" as ours.
+    if (!dryRun) await updateJob(job.jobId, { applyStartedRunId: runId });
     const click = await sendToContent({ type: 'LI_CLICK_PRIMARY', allowSubmit: !dryRun }, primaryClickSchema, context(job));
     if (click.action === 'submit' && !click.clicked) {
       await sendToContent({ type: 'LI_DISCARD' }, emptySchema, context(job));
@@ -81,6 +93,13 @@ async function walkThroughForm(runId: number, job: Job, settings: Settings, prof
 
     const previous = form.signature;
     form = await sendToContent({ type: 'LI_WAIT_FORM_CHANGE', previousSignature: previous, timeoutMs: LINKEDIN_FORM_TIMEOUT_MS }, easyApplyFormSchema, context(job));
+    // Submit is NEVER clicked twice: whatever the dialog shows now, LinkedIn's own job page decides.
+    if (click.action === 'submit' && click.clicked && !form.done && !form.limitReached && !(form.open && form.errors.length > 0)) {
+      // A slow send: give LinkedIn one more wait for "Application sent" before reading the job page.
+      if (form.open) form = await sendToContent({ type: 'LI_WAIT_FORM_CHANGE', previousSignature: form.signature, timeoutMs: LINKEDIN_FORM_TIMEOUT_MS }, easyApplyFormSchema, context(job));
+      return finishApplied(job, qa, form);
+    }
+    if (form.signature !== previous) retriedErrors = false; // a new page gets its own retry
     if (form.open && !form.done && form.errors.length > 0 && form.signature === previous) {
       // LinkedIn rejected an answer: one more try with its error message, then give up on this job.
       if (retriedErrors) return stopForReview(job, qa, { question: form.fields.find((field) => field.error)?.label ?? 'Form error', inputType: 'text', options: [], reason: `LinkedIn did not accept: ${form.errors.join('; ')}` });
@@ -101,7 +120,7 @@ async function finishApplied(job: Job, qa: QaItem[], form: EasyApplyForm): Promi
     confirmed = (await sendToContent({ type: 'LI_SCRAPE_JOB' }, linkedInJobDetailSchema, context(job))).applyType === 'already_applied';
   }
   if (!confirmed) {
-    await updateJob(job.jobId, { status: 'failed', qa, error: 'The form closed but LinkedIn did not confirm the application.' });
+    await updateJob(job.jobId, { status: 'failed', qa, error: 'Submit was pressed (or the form closed) but LinkedIn did not confirm the application - check this job on LinkedIn by hand.' });
     return 'failed';
   }
   await updateJob(job.jobId, { status: 'applied', appliedAt: new Date().toISOString(), qa, error: undefined, pendingQuestion: undefined });

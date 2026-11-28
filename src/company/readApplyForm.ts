@@ -10,7 +10,7 @@
  */
 import type { CompanyField, CompanyForm } from '../shared/messages';
 import { adapterFor, type AtsAdapter } from './adapters';
-import { classifyPage } from './classifyPage';
+import { classifyPage, visibleCaptcha } from './classifyPage';
 import { CLICKABLE, cleanText, controlText, deepQueryAll, firstVisible, isVisible } from './dom';
 
 export const FIELD_KEY_ATTR = 'data-ap-key';
@@ -19,8 +19,12 @@ const PLACEHOLDER_OPTION = /^(select( an option| one| \.\.\.)?|choose( one| an o
 const SKIPPED_INPUT_TYPES = ['hidden', 'submit', 'button', 'image', 'reset', 'password', 'search'];
 // Site search boxes, newsletter sign-ups and captcha internals are not questions.
 const IGNORED_CONTROL = /\b(search|keyword|newsletter|subscribe|captcha|recaptcha|g-recaptcha-response|cookie)\b/i;
-const CONSENT_LABEL = /\b(i (agree|accept|consent|acknowledge|confirm|certify|understand)|privacy (policy|notice)|terms (of|and)|data (protection|processing)|gdpr)\b/i;
-const CONTROL_SELECTOR = 'input, select, textarea, [contenteditable="true"], button[aria-haspopup="listbox"], [role="combobox"]:not(input):not(select)';
+export const CONSENT_LABEL = /\b(i (agree|accept|consent|acknowledge|confirm|certify|understand)|privacy (policy|notice)|terms (of|and)|data (protection|processing)|gdpr)\b/i;
+// Google Forms (and other ARIA forms) draw choices as <div role="radio|checkbox"> and a dropdown as
+// <div role="listbox" aria-expanded>, with no real <input> behind them.
+const ARIA_CHOICE = '[role="radio"]:not(input), [role="checkbox"]:not(input)';
+const ARIA_DROPDOWN = '[role="listbox"][aria-expanded]';
+const CONTROL_SELECTOR = `input, select, textarea, [contenteditable="true"], button[aria-haspopup="listbox"], [role="combobox"]:not(input):not(select), ${ARIA_CHOICE}, ${ARIA_DROPDOWN}`;
 const MAX_LABEL_CHARS = 300;
 
 const PRIMARY_BUTTONS = [
@@ -43,8 +47,8 @@ function textById(control: Element, ids: string): string {
   return ids.split(/\s+/).map((id) => cleanText((root.getElementById?.(id) ?? control.ownerDocument.getElementById(id))?.textContent)).join(' ').trim();
 }
 
-const LABELISH = 'legend, label, .application-label, [class*="label"], [class*="question-text"], [class*="questionText"], [id$="-label"], [id$="_label"]';
-const WRAPPER = '.field, .form-group, .form-field, .application-question, .question, li, [class*="field"], [class*="question"], [data-automation-id^="formField"], fieldset';
+const LABELISH = 'legend, label, [role="heading"], .application-label, [class*="label"], [class*="question-text"], [class*="questionText"], [id$="-label"], [id$="_label"]';
+const WRAPPER = '.field, .form-group, .form-field, .application-question, .question, li, [role="listitem"], [class*="field"], [class*="question"], [data-automation-id^="formField"], fieldset';
 
 /**
  * The question text near a control when nothing points to it: the first label-like element in one of its
@@ -186,7 +190,34 @@ function readGroup(group: HTMLInputElement[], key: string): CompanyField {
   };
 }
 
+/** The text of an ARIA choice: Google Forms puts it in aria-label / data-value; others in the element's text. */
+export function ariaChoiceText(choice: Element): string {
+  return cleanText(choice.getAttribute('aria-label') || choice.getAttribute('data-value') || choice.getAttribute('data-answer-value') || choice.textContent);
+}
+
+/** One question made of <div role="radio|checkbox"> choices (Google Forms). */
+function readAriaGroup(choices: HTMLElement[], container: Element, key: string): CompanyField {
+  choices.forEach((choice) => choice.setAttribute(FIELD_KEY_ATTR, key));
+  const first = choices[0] as HTMLElement;
+  const labelledBy = container.getAttribute('aria-labelledby');
+  const heading = container.closest('[role="listitem"]')?.querySelector('[role="heading"]');
+  const question = (labelledBy ? textById(first, labelledBy) : '') || cleanText(heading?.textContent) || wrapperLabel(first);
+  const options = choices.map(ariaChoiceText).filter(Boolean);
+  const isCheckbox = first.getAttribute('role') === 'checkbox';
+  const singleConsent = isCheckbox && choices.length === 1 && CONSENT_LABEL.test(`${question} ${options[0] ?? ''}`);
+  const required = isRequired(question, first) || container.getAttribute('aria-required') === 'true';
+  return {
+    ...base(first, key, singleConsent ? (options[0] || question) : question),
+    kind: singleConsent ? 'consent' : isCheckbox ? 'checkbox' : 'radio', options,
+    value: choices.filter((choice) => choice.getAttribute('aria-checked') === 'true').map(ariaChoiceText),
+    required,
+  };
+}
+
 function optionsFromListbox(control: HTMLElement): string[] {
+  // A Google Forms dropdown holds its own options.
+  const inner = control.getAttribute('role') === 'listbox' ? Array.from(control.querySelectorAll('[role="option"]')) : [];
+  if (inner.length > 0) return Array.from(new Set(inner.map(ariaChoiceText))).filter((text) => text && !PLACEHOLDER_OPTION.test(text));
   const ids = `${control.getAttribute('aria-controls') ?? ''} ${control.getAttribute('aria-owns') ?? ''}`.trim();
   if (!ids) return [];
   const root = rootNodeOf(control);
@@ -211,6 +242,11 @@ function readSingle(control: HTMLElement, key: string): CompanyField {
       const text = cleanText(control.textContent);
       return { ...common, kind: 'richtext', options: [], value: text ? [text] : [] };
     }
+    if (control.getAttribute('role') === 'listbox') {
+      // Google Forms: the chosen option is aria-selected ("Choose" = nothing chosen yet).
+      const chosen = ariaChoiceText(control.querySelector('[role="option"][aria-selected="true"]') ?? control);
+      return { ...common, kind: 'custom_select', options: optionsFromListbox(control), value: chosen && !PLACEHOLDER_OPTION.test(chosen) && control.querySelector('[aria-selected="true"]') ? [chosen] : [] };
+    }
     // A button or div acting as a dropdown: its text is the current choice ("Select One" = empty).
     const text = cleanText(control.textContent);
     const value = text && !PLACEHOLDER_OPTION.test(text) && cleanLabel(label).toLowerCase() !== text.toLowerCase() ? [text] : [];
@@ -234,6 +270,7 @@ function insideOtherControl(control: HTMLElement): boolean {
 function readFields(root: HTMLElement): CompanyField[] {
   const fields: CompanyField[] = [];
   const groupsDone = new Set<string>();
+  const ariaContainerIds = new Map<Element, number>();
   // Keys are positions on THIS read. A key left on a control from an earlier read would send an answer to the wrong question.
   deepQueryAll(root.ownerDocument, `[${FIELD_KEY_ATTR}]`).forEach((element) => element.removeAttribute(FIELD_KEY_ATTR));
   const controls = deepQueryAll<HTMLElement>(root, CONTROL_SELECTOR);
@@ -243,6 +280,18 @@ function readFields(root: HTMLElement): CompanyField[] {
     if (control.getAttribute('role') === 'combobox' && !(control instanceof HTMLInputElement) && control.querySelector('input')) continue;
     if (insideOtherControl(control) || isIgnored(control)) continue;
     if ((control as HTMLInputElement).disabled || control.getAttribute('aria-disabled') === 'true') continue;
+    if (control.matches(ARIA_CHOICE)) {
+      if (!isVisible(control)) continue;
+      const container = control.closest('[role="radiogroup"], [role="list"], [role="group"], [role="listitem"]') ?? control.parentElement ?? control;
+      const role = control.getAttribute('role');
+      if (!ariaContainerIds.has(container)) ariaContainerIds.set(container, ariaContainerIds.size);
+      const groupId = `aria:${role}:${ariaContainerIds.get(container)}`;
+      if (groupsDone.has(groupId)) continue;
+      groupsDone.add(groupId);
+      const choices = Array.from(container.querySelectorAll<HTMLElement>(`[role="${role}"]:not(input)`)).filter(isVisible);
+      fields.push(readAriaGroup(choices, container, `f${fields.length}`));
+      continue;
+    }
     if (input.type === 'radio' || input.type === 'checkbox') {
       if (!choiceVisible(input)) continue;
       const groupId = input.name ? `${input.type}:${input.name}` : `single:${fields.length}`;
@@ -339,6 +388,7 @@ export function readCompanyForm(doc: Document = document, href: string = doc.URL
     primaryButton: isForm ? primary?.action ?? null : null,
     addButtons: isForm ? addButtons : [],
     errors: visibleFields.map((field) => field.error).filter(Boolean),
+    captcha: visibleCaptcha(doc),
     successText,
     pageText,
     // Labels, not values: filling a page must not look like "the page moved on".

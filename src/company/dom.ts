@@ -39,9 +39,12 @@ export function controlText(element: Element): string {
 
 export const CLICKABLE = 'button, a, [role="button"], input[type="submit"], input[type="button"]';
 
-/** Visible clickable elements whose text equals one of `texts`, or starts with "<text> ". Earlier texts win. */
-export function findClickableByText(root: ParentNode, texts: readonly string[]): HTMLElement | null {
-  const clickables = deepQueryAll<HTMLElement>(root, CLICKABLE).filter(isVisible);
+/**
+ * Visible clickable elements whose text equals one of `texts`, or starts with "<text> ". Earlier texts win.
+ * `skip` leaves out controls that must never be clicked, so a later good match is still found.
+ */
+export function findClickableByText(root: ParentNode, texts: readonly string[], skip?: (element: HTMLElement) => boolean): HTMLElement | null {
+  const clickables = deepQueryAll<HTMLElement>(root, CLICKABLE).filter((element) => isVisible(element) && !skip?.(element));
   for (const text of texts) {
     const found = clickables.find((element) => {
       const label = controlText(element);

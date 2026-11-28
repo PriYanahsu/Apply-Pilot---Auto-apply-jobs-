@@ -3,7 +3,7 @@
  * WHAT: The current run: state pill, step-by-step progress, counters, and Pause / Resume / Stop.
  * CALLED BY: tabs/RunTab.tsx
  */
-import { NAUKRI_LOGIN_URL } from '../../../../config';
+import { LINKEDIN_LOGIN_URL, NAUKRI_LOGIN_URL } from '../../../../config';
 import type { Run, RunCounters } from '../../../../db/types';
 import type { PanelCommand } from '../../../../shared/messages';
 import { Icon } from '../../icons';
@@ -74,7 +74,7 @@ export default function RunProgress({ run, send }: { run: Run; send: (command: P
 
       {run.pauseReason && run.state === 'paused' && <Message kind="warning" text={`Paused: ${run.pauseReason}. Press Resume when ready.`} />}
       {run.error && <Message kind={run.state === 'error' ? 'error' : 'info'} text={run.error} />}
-      {needsLogin && <Button kind="primary" size="sm" icon="external" className="mb-2" onClick={() => chrome.tabs.create({ url: NAUKRI_LOGIN_URL })}>Log in to Naukri</Button>}
+      {needsLogin && <Button kind="primary" size="sm" icon="external" className="mb-2" onClick={() => chrome.tabs.create({ url: run.platform === 'linkedin' ? LINKEDIN_LOGIN_URL : NAUKRI_LOGIN_URL })}>Log in to {run.platform === 'linkedin' ? 'LinkedIn' : 'Naukri'}</Button>}
 
       <div className="grid grid-cols-4 gap-1.5">
         {COUNTERS.map((counter) => (

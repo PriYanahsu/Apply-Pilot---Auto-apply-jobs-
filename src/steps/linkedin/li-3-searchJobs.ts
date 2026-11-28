@@ -13,7 +13,7 @@ import { db, getProfile, getSettings, todayDateString } from '../../db/database'
 import type { Job, Settings } from '../../db/types';
 import { isJobTooOld, parsePostedText } from '../../matching/postedDate';
 import { buildLinkedInSearchUrl } from '../../linkedin/searchUrl';
-import { isRunLevelError } from '../../orchestrator/jobFailures';
+import { countSelectorFailure, isRunLevelError, resetSelectorStreak } from '../../orchestrator/jobFailures';
 import { bumpCounter, checkpoint, loadRun, WAIT_REASONS, waitWithCheckpoints } from '../../orchestrator/runState';
 import { navigateWorkerTab, sendToContent } from '../../orchestrator/workerTab';
 import { errorMessage, makeError } from '../../shared/errors';
@@ -86,11 +86,14 @@ async function searchAllPages(runId: number, combo: SearchCombo, settings: Setti
         if (await saveCardIfNew(runId, card, combo.keyword, settings.maxJobAgeDays)) fresh += 1;
       }
       await markSearched(combo, page, fresh, 'searched');
+      await resetSelectorStreak(runId);
       await log('li-3-search', cardCount === 0 ? 'No more results for this search' : `Page had ${cardCount} jobs, ${fresh} new fresh ones`);
     } catch (error) {
       if (isRunLevelError(error)) throw error;
-      await log('li-3-search', `Skipping this LinkedIn search page: ${errorMessage(error)}`, { level: 'warn' });
-      cardCount = 0;
+      // A page that failed to load is NOT "no more results": leave this search open so a later run retries it.
+      await log('li-3-search', `Skipping this LinkedIn search page: ${errorMessage(error)} (retried next run)`, { level: 'warn' });
+      await countSelectorFailure(runId, error, 'LinkedIn');
+      return 'keyword_full';
     }
     if (cardCount === 0) break;
     await waitWithCheckpoints(runId, randomBetween(LINKEDIN_DELAY_BETWEEN_PAGES_MS.min, LINKEDIN_DELAY_BETWEEN_PAGES_MS.max), WAIT_REASONS.betweenSearchPages);
