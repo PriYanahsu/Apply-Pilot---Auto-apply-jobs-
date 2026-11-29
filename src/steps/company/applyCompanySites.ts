@@ -29,6 +29,7 @@ import {
 } from '../../shared/messages';
 import { randomBetween, sleep } from '../../shared/sleep';
 import { adapterFor } from '../../company/adapters';
+import { SUCCESS_TEXT } from '../../company/classifyPage';
 import { ACP_PAGE_PATH, NAUKRI_COMPANY_REDIRECT_PATH } from '../../naukri/selectors';
 import { applyFormUrl, classifyHost, hostOfUrl, isOffsiteUrl } from '../../company/hosts';
 import { appliedTodayOnHost, findDuplicateApplication } from '../../company/policy';
@@ -305,6 +306,13 @@ async function confirmationAfterSubmit(client: CompanyClient, job: Job, form: Co
   return current;
 }
 
+// Written at the start of the job's error, so a second temporary failure in a row fails the job for real.
+const TEMPORARY_RETRY_NOTE = 'The page did not load or changed while ApplyPilot was reading it';
+
+function isTemporaryPageError(error: unknown): boolean {
+  return errorCode(error) === 'TIMEOUT' || errorCode(error) === 'PAGE_CHANGED';
+}
+
 async function leaveForYou(job: Job, reason: string): Promise<ApplyOutcome> {
   await updateJob(job.jobId, { status: 'external', companySite: true, error: reason, pendingQuestion: undefined });
   await log('company-apply', `Left for you - ${reason}`, { jobId: job.jobId });
@@ -426,6 +434,9 @@ async function walkSite(runId: number, job: Job, settings: Settings, profile: Ca
     if (submitted) {
       form = await confirmationAfterSubmit(client, job, form);
       if (form.page === 'success') return markApplied(job, qa, form, site);
+      // Some sites (Zoho Recruit) go back to the job page after Submit and say "applied successfully" in a banner there.
+      const banner = form.page === 'job_description' ? SUCCESS_TEXT.exec(form.pageText.slice(0, 3_000)) : null;
+      if (banner) return markApplied(job, qa, { ...form, successText: banner[0] }, site);
       const reason = `Clicked Submit on ${site} but the site showed no confirmation ApplyPilot recognises - the application MAY have been sent: check it on ${site} before applying again (Submit is never clicked twice)`;
       await recordPage(client, job, reason);
       return markFailed(job, qa, reason);
@@ -615,7 +626,13 @@ async function applyOne(runId: number, job: Job, settings: Settings, profile: Ca
     await updateJob(job.jobId, { companySubmitRunId: undefined });
     return markFailed(job, job.qa ?? [], `ApplyPilot may have pressed Submit on ${job.companyHost ?? 'the company site'} just before Chrome restarted it - check this application by hand`);
   }
-  const resolved = await resolveCompanyUrl(job);
+  let resolved: Awaited<ReturnType<typeof resolveCompanyUrl>>;
+  try {
+    resolved = await resolveCompanyUrl(job);
+  } catch (error) {
+    if (!isTemporaryPageError(error) || job.error?.startsWith(TEMPORARY_RETRY_NOTE)) throw error;
+    return leaveForYou(job, `${TEMPORARY_RETRY_NOTE} (${errorMessage(error).slice(0, 120)}) - tried again in the next run`);
+  }
   if (typeof resolved !== 'string') return handlePageChanged(job, resolved);
   const url = resolved;
   if (!url) return leaveForYou(job, `Clicked the "Apply on company site" button on ${jobPlatform(job) === 'linkedin' ? 'LinkedIn' : 'Naukri'} but no company page opened within ${CLICK_REDIRECT_WAIT_MS / 1000} s - check it by hand`);
@@ -638,6 +655,12 @@ async function applyOne(runId: number, job: Job, settings: Settings, profile: Ca
   await updateJob(job.jobId, { applyStartedRunId: runId, companySite: true, companyHost: route.host, atsName: route.ats ?? 'generic', error: undefined });
   try {
     return await openAndWalk(runId, job, settings, profile, memory, url, route.host);
+  } catch (error) {
+    // A page that did not load or changed under us, before any Next / Submit was pressed: nothing was sent, so try
+    // once more in the next run instead of failing the job for good. Once a button was pressed, never retry.
+    const pressed = (await db.jobs.get(job.jobId))?.companySubmitRunId === runId;
+    if (pressed || !isTemporaryPageError(error) || job.error?.startsWith(TEMPORARY_RETRY_NOTE)) throw error;
+    return leaveForYou(job, `${TEMPORARY_RETRY_NOTE} on ${route.host} (${errorMessage(error).slice(0, 120)}) - tried again in the next run`);
   } finally {
     // The outcome is known (or the error is recorded): only a Chrome restart in the middle leaves the marker set.
     await updateJob(job.jobId, { companySubmitRunId: undefined });

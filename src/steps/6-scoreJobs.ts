@@ -17,7 +17,7 @@ import { db, getEffectiveFacts, getProfile, getSettings, jobPlatform, updateJob 
 import type { CandidateProfile, Job, Settings } from '../db/types';
 import { computeFinalScore, computeRuleScore, experienceFit, jobSkillsFor, matchedSkills } from '../matching/ruleScore';
 import { normalizeSkill, normalizeSkillSet } from '../matching/skillSynonyms';
-import { handleJobError } from '../orchestrator/jobFailures';
+import { handleJobError, isRunLevelError } from '../orchestrator/jobFailures';
 import { bumpCounter, checkpoint } from '../orchestrator/runState';
 import { makeError } from '../shared/errors';
 import { log } from '../shared/log';
@@ -34,6 +34,15 @@ export async function scoreJobs(runId: number): Promise<void> {
     const batch = jobs.slice(start, start + GEMINI_SCORE_BATCH_SIZE);
     try {
       const aiScores = await askGemini(jobScorerPrompt(profile, batch));
+      // Gemini sometimes leaves a job out of a batch: ask once more for just those before failing them.
+      const skipped = batch.filter((job) => !aiScores.some((score) => score.jobId === job.jobId));
+      if (skipped.length > 0) {
+        await log('6-score', `Gemini skipped ${skipped.length} job(s) in this batch - asking again for those`);
+        aiScores.push(...await askGemini(jobScorerPrompt(profile, skipped)).catch((error: unknown) => {
+          if (isRunLevelError(error)) throw error; // quota / no key: pause the run as usual
+          return [];
+        }));
+      }
       for (const job of batch) await saveScore(runId, job, profile, settings, aiScores.find((score) => score.jobId === job.jobId));
     } catch (error) {
       // A bad batch (e.g. invalid JSON twice) fails only those jobs; quota errors re-throw and pause the run.
@@ -77,6 +86,6 @@ async function saveScore(runId: number, job: Job, profile: CandidateProfile, set
   await bumpCounter(runId, 'scored');
   if (companySite) await bumpCounter(runId, 'external');
   await log('6-score', companySite
-    ? `Company site scored ${finalScore} - applied after Naukri and LinkedIn if it is Greenhouse, Lever, or Ashby: ${aiScore.reason}`
+    ? `Company site scored ${finalScore} - applied on the company site after Naukri and LinkedIn (Setup > Company-site applications): ${aiScore.reason}`
     : `Scored ${finalScore} (rule ${ruleScore}, ai ${aiScore.score}${aiScore.dealBreaker ? ', DEAL-BREAKER' : ''}): ${aiScore.reason}`, { jobId: job.jobId });
 }

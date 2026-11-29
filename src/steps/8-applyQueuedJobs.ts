@@ -9,7 +9,7 @@
 import {
   DELAY_BETWEEN_APPLIES_MS, LONG_BREAK_EVERY_N_APPLIES, LONG_BREAK_MS,
 } from '../config';
-import { countAppliedToday, db, getProfile, getSettings, jobPlatform } from '../db/database';
+import { countAppliedToday, db, getProfile, getSettings, isPlatformBlockedToday, jobPlatform } from '../db/database';
 import type { Job, Run } from '../db/types';
 import { handleJobError, resetSelectorStreak } from '../orchestrator/jobFailures';
 import { bumpCounter, checkpoint, loadRun, WAIT_REASONS, waitWithCheckpoints } from '../orchestrator/runState';
@@ -37,6 +37,7 @@ async function countOutcome(runId: number, outcome: ApplyOutcome): Promise<void>
 /** Returns a reason to stop applying, or null to keep going. */
 async function reasonToStop(run: Run, maxApplies: number, dailyCap: number): Promise<string | null> {
   if (run.counters.appliesThisRun >= maxApplies) return `Reached this run's limit of ${maxApplies} applies`;
+  if (await isPlatformBlockedToday('naukri')) return 'Naukri is not accepting applies from your account today - applying stops until tomorrow';
   const appliedToday = await countAppliedToday();
   if (appliedToday >= dailyCap) return `Daily cap reached (${appliedToday}/${dailyCap})`;
   return null;

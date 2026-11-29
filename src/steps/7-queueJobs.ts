@@ -6,7 +6,7 @@
  * READS: db.jobs (status 'scored' / 'queued')     WRITES: status -> 'queued' (or 'stale' if it aged out)
  */
 import { HARD_MAX_DAILY_CAP } from '../config';
-import { countAppliedToday, db, getSettings, jobPlatform, todayDateString, updateJob } from '../db/database';
+import { countAppliedToday, db, getSettings, isPlatformBlockedToday, jobPlatform, todayDateString, updateJob } from '../db/database';
 import type { Job } from '../db/types';
 import { isJobTooOld } from '../matching/postedDate';
 import { bumpCounter, loadRun } from '../orchestrator/runState';
@@ -37,6 +37,19 @@ async function requeueReviewJobs(): Promise<number> {
   return waiting.length;
 }
 
+// Older versions failed a job for good when Naukri answered 403009 after screening questions, blaming the answers.
+// 403009 is Naukri refusing the account for the day, so those jobs go back to the queue once (newer failures
+// carry a different message and are never picked up here).
+const OLD_ACCOUNT_REFUSAL_ERROR = 'Naukri refused this application (code 403009). Usually a screening answer was not accepted';
+
+async function rescoreAccountRefusals(): Promise<void> {
+  const failed = await db.jobs.where('status').equals('failed').toArray();
+  for (const job of failed) {
+    if (jobPlatform(job) !== 'naukri' || !job.error?.startsWith(OLD_ACCOUNT_REFUSAL_ERROR)) continue;
+    await updateJob(job.jobId, { status: 'scored', error: 'Naukri refused it with code 403009 (your account, not your answers) - back in the queue' });
+  }
+}
+
 export async function queueJobs(runId: number): Promise<void> {
   const settings = await getSettings();
   const run = await loadRun(runId);
@@ -46,10 +59,12 @@ export async function queueJobs(runId: number): Promise<void> {
   }
 
   const appliedToday = await countAppliedToday();
+  const blocked = await isPlatformBlockedToday('naukri');
   const maxApplies = run.maxApplies ?? settings.maxAppliesPerRun;
-  const room = Math.max(0, Math.min(maxApplies, effectiveDailyCap(settings.dailyCap) - appliedToday));
+  const room = blocked ? 0 : Math.max(0, Math.min(maxApplies, effectiveDailyCap(settings.dailyCap) - appliedToday));
   const alreadyQueued = (await db.jobs.where('status').equals('queued').toArray()).filter((job) => jobPlatform(job) === 'naukri').length;
 
+  await rescoreAccountRefusals();
   const scored = (await db.jobs.where('status').equals('scored').toArray()).filter((job) => jobPlatform(job) === 'naukri' && !job.companySite);
   const candidates: Job[] = [];
   for (const job of scored) {
@@ -64,5 +79,5 @@ export async function queueJobs(runId: number): Promise<void> {
   const toQueue = candidates.sort(compareForQueue).slice(0, Math.max(0, room - alreadyQueued - retried));
   for (const job of toQueue) await updateJob(job.jobId, { status: 'queued' });
   await bumpCounter(runId, 'queued', toQueue.length);
-  await log('7-queue', `Queued ${toQueue.length} new jobs (${alreadyQueued} already queued). Applied today: ${appliedToday}/${effectiveDailyCap(settings.dailyCap)}, room this run: ${room}`);
+  await log('7-queue', `Queued ${toQueue.length} new jobs (${alreadyQueued} already queued). Applied today: ${appliedToday}/${effectiveDailyCap(settings.dailyCap)}, room this run: ${room}${blocked ? ' (Naukri is not accepting applies today)' : ''}`);
 }

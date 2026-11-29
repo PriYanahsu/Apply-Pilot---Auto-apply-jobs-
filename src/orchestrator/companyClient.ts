@@ -8,10 +8,10 @@
  */
 import type { z } from 'zod';
 import { originPattern } from '../company/hosts';
-import { errorCode, makeError } from '../shared/errors';
+import { errorCode, errorMessage, makeError } from '../shared/errors';
 import type { CompanyCommand } from '../shared/messages';
 import { sleep } from '../shared/sleep';
-import { getWorkerTabId, sendToContent } from './workerTab';
+import { CONTENT_SCRIPT_SILENT, getWorkerTabId, sendToContent } from './workerTab';
 
 const SCRIPT_FILE = '/content-scripts/company.js';
 const TAB_READY_WAIT_MS = 15_000;
@@ -33,6 +33,27 @@ export async function hasSitePermission(url: string): Promise<boolean> {
   }
 }
 
+/**
+ * Why the script could not go into the page, in words you can act on: the page did not load (Chrome's error page,
+ * a temporary problem), it moved to a site you have not allowed, or the site itself refuses extensions.
+ */
+async function injectionError(tabId: number, pageError: unknown): Promise<Error> {
+  const url = (await chrome.tabs.get(tabId).catch(() => undefined))?.url ?? '';
+  if (!url || url.startsWith('chrome-error:') || url === 'about:blank') {
+    return makeError('TIMEOUT', `The company page did not load (Chrome showed ${url || 'an empty page'})`);
+  }
+  let host = url;
+  try {
+    host = new URL(url).hostname;
+  } catch {
+    // keep the raw address
+  }
+  if (!(await hasSitePermission(url))) {
+    return makeError('UNKNOWN', `The page moved to ${host}, which ApplyPilot is not allowed on yet. Setup > Company-site applications > "Allow company websites".`);
+  }
+  return makeError('UNKNOWN', `${host} does not let extensions read its page (${String(pageError).slice(0, 120)}) - apply there by hand`);
+}
+
 async function inject(tabId: number): Promise<void> {
   try {
     await chrome.scripting.executeScript({ target: { tabId, allFrames: true }, files: [SCRIPT_FILE] });
@@ -43,7 +64,7 @@ async function inject(tabId: number): Promise<void> {
       await chrome.scripting.executeScript({ target: { tabId }, files: [SCRIPT_FILE] });
     } catch (pageError) {
       console.log('[companyClient] injection failed', pageError);
-      throw makeError('UNKNOWN', `ApplyPilot is not allowed on this page (${String(pageError).slice(0, 120)}). Allow company websites in Setup.`);
+      throw await injectionError(tabId, pageError);
     }
   }
 }
@@ -92,9 +113,14 @@ function makeClient(getTab: () => Promise<number>, step: string): CompanyClient 
           if (frameId !== 0) keptFrame = frameId;
           return await sendToContent(command, schema, { step, jobId, tabId, frameId });
         } catch (error) {
-          // The page was still loading (or navigated) when we injected: wait for it, inject again, once.
-          if (attempt >= 2 || errorCode(error) !== 'TIMEOUT' || 'timeoutMs' in command) throw error;
+          // The page was still loading (or navigated, or an embedded form reloaded its frame) when we injected:
+          // wait for it, look for the form frame again and inject again - twice at most.
+          // A script that never answered PING never got the command, so even a long wait command is safe to resend.
+          const neverReached = errorMessage(error).startsWith(CONTENT_SCRIPT_SILENT);
+          if (attempt >= 3 || errorCode(error) !== 'TIMEOUT' || ('timeoutMs' in command && !neverReached)) throw error;
+          keptFrame = undefined;
           await waitForTabReady(tabId);
+          await sleep(1_000);
         }
       }
     },

@@ -151,6 +151,20 @@ describe('what kind of page is open', () => {
     expect(done.successText).toContain('Congratulations');
   });
 
+  it('confirmations shown as a toast / banner (Zoho Recruit, SmartRecruiters)', () => {
+    document.body.innerHTML = '<div class="zrc-toast-msg">Applied successfully</div><h1>Java Developer</h1><p>About the role</p>';
+    const zoho = readCompanyForm(document, 'https://acme.zohorecruit.in/jobs/Careers/1');
+    expect(zoho.page).toBe('success');
+    expect(zoho.successText).toContain('Applied successfully');
+
+    document.body.innerHTML = '<div aria-live="polite">Your application has been successfully submitted</div>';
+    expect(readCompanyForm(document, 'https://jobs.smartrecruiters.com/Acme/1').page).toBe('success');
+
+    // A job page greeting visitors is not a confirmation.
+    document.body.innerHTML = '<h1>Java Developer</h1><p>Thank you for your interest in Acme.</p><a href="/apply">Apply now</a>';
+    expect(readCompanyForm(document, 'https://acme.zohorecruit.in/jobs/Careers/1').page).toBe('job_description');
+  });
+
   it('sign-in wall vs a long form with an optional password', () => {
     document.body.innerHTML = '<form><label for="e">Email</label><input id="e" type="email"><label for="p">Password</label><input id="p" type="password"><label for="p2">Verify Password</label><input id="p2" type="password"><button>Create Account</button></form>';
     expect(readCompanyForm(document, href).page).toBe('login');

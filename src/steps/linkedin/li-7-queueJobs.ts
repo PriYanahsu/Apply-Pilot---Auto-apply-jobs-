@@ -6,7 +6,7 @@
  * CALLED BY: orchestrator/runPipeline.ts (step LI_QUEUEING)
  */
 import { LINKEDIN_HARD_MAX_DAILY_CAP } from '../../config';
-import { countAppliedToday, db, getSettings, jobPlatform, todayDateString, updateJob } from '../../db/database';
+import { countAppliedToday, db, getSettings, isPlatformBlockedToday, jobPlatform, todayDateString, updateJob } from '../../db/database';
 import type { Job } from '../../db/types';
 import { isJobTooOld } from '../../matching/postedDate';
 import { bumpCounter, loadRun } from '../../orchestrator/runState';
@@ -30,7 +30,7 @@ export async function queueLinkedInJobs(runId: number): Promise<void> {
   for (const job of waiting) await updateJob(job.jobId, { status: 'queued', autoRetryDate: today, lastDryRunId: undefined, pendingQuestion: undefined });
 
   const appliedToday = await countAppliedToday('linkedin');
-  const room = Math.max(0, Math.min(run.maxApplies ?? limits.maxAppliesPerRun, linkedInDailyCap(limits.dailyCap) - appliedToday));
+  const room = (await isPlatformBlockedToday('linkedin')) ? 0 : Math.max(0, Math.min(run.maxApplies ?? limits.maxAppliesPerRun, linkedInDailyCap(limits.dailyCap) - appliedToday));
   const alreadyQueued = (await db.jobs.where('status').equals('queued').toArray()).filter(isLinkedIn).length;
   const scored = (await db.jobs.where('status').equals('scored').toArray()).filter((job) => isLinkedIn(job) && !job.companySite);
   const candidates: Job[] = [];

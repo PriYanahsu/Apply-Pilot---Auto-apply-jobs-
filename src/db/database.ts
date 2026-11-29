@@ -126,11 +126,19 @@ export function jobPlatform(job: Pick<Job, 'platform'>): Platform {
   return job.platform ?? 'naukri';
 }
 
+/**
+ * True when the platform itself stopped accepting applies today (its daily limit, or Naukri refusing every apply).
+ * Kept apart from countAppliedToday: being blocked is not the same as having applied, and it only stops applying
+ * ON that platform - company websites found through it are separate sites and carry on.
+ */
+export async function isPlatformBlockedToday(platform: Platform = 'naukri'): Promise<boolean> {
+  const settings = await getSettings();
+  const hitDate = platform === 'linkedin' ? settings.linkedin.limitHitDate : settings.naukriLimitHitDate;
+  return hitDate === todayDateString();
+}
+
 /** How many real applications happened today (local time) on one platform. */
 export async function countAppliedToday(platform: Platform = 'naukri'): Promise<number> {
-  const settings = await getSettings();
-  if (platform === 'naukri' && settings.naukriLimitHitDate === todayDateString()) return settings.dailyCap;
-  if (platform === 'linkedin' && settings.linkedin.limitHitDate === todayDateString()) return settings.linkedin.dailyCap;
   const appliedJobs = await db.jobs.where('status').equals('applied').toArray();
   return appliedJobs.filter((job) => jobPlatform(job) === platform && job.appliedAt && todayDateString(new Date(job.appliedAt)) === todayDateString()).length;
 }
