@@ -7,7 +7,7 @@
  */
 import { useLiveQuery } from 'dexie-react-hooks';
 import { useEffect, useState, type ComponentType } from 'react';
-import { countAppliedToday, db, getSettings, isPlatformBlockedToday, jobPlatform, saveSettings } from '../../db/database';
+import { countAppliedToday, db, getSettings, jobPlatform, saveSettings } from '../../db/database';
 import type { Platform } from '../../db/types';
 import { PLATFORM_NAMES, platformLimits } from './platform';
 import { Icon, type IconName } from './icons';
@@ -121,7 +121,6 @@ function AppHeader() {
   const settings = useLiveQuery(() => getSettings());
   const platform = usePlatform();
   const appliedToday = useLiveQuery(() => countAppliedToday(platform), [platform], 0);
-  const blockedToday = useLiveQuery(() => isPlatformBlockedToday(platform), [platform], false);
   const limits = settings ? platformLimits(settings) : null;
   const cap = limits?.dailyCap ?? 0;
   const percent = cap > 0 ? Math.min(100, Math.round((appliedToday / cap) * 100)) : 0;
@@ -153,9 +152,9 @@ function AppHeader() {
       </div>
       <div className="mt-2.5 flex items-center justify-between gap-3">
         <PlatformSwitch platform={platform} />
-        <div className="min-w-0 flex-1" title={`${appliedToday} of ${cap} applications today${blockedToday ? ' - the site stopped accepting applies until tomorrow' : ''}`}>
+        <div className="min-w-0 flex-1" title={`${appliedToday} of ${cap} applications today`}>
           <div className="flex justify-between text-[10px] font-medium text-slate-500">
-            <span>Today{blockedToday && <span className="ml-1 font-semibold text-amber-700">· paused by site</span>}</span><span><b className="text-slate-800">{appliedToday}</b>/{cap}</span>
+            <span>Today</span><span><b className="text-slate-800">{appliedToday}</b>/{cap}</span>
           </div>
           <div className="mt-0.5 h-1.5 overflow-hidden rounded-full bg-slate-200">
             <div className="h-full rounded-full bg-gradient-to-r from-brand-500 to-brand-700 transition-all" style={{ width: `${percent}%` }} />

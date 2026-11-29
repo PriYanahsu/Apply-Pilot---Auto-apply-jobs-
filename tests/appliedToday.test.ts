@@ -1,7 +1,7 @@
 /**
  * FILE: tests/appliedToday.test.ts
- * WHAT: "Applied today" counts only real applications. When Naukri refuses every apply (code 403009) the day is
- *       marked as blocked, but that must NOT turn 0 applies into "40/40" - and must not stop company-site applies.
+ * WHAT: "Applied today" counts only real applications. When Naukri says the day's apply quota is used up, the day is
+ *       marked as stopped, but that must NOT turn 0 applies into "40/40" - and must not stop company-site applies.
  */
 import 'fake-indexeddb/auto';
 import { beforeEach, describe, expect, it } from 'vitest';
@@ -19,8 +19,13 @@ describe('applied today vs. blocked today', () => {
     await db.settings.clear();
   });
 
-  it('a Naukri block does not inflate the applied count', async () => {
-    await saveSettings({ naukriLimitHitDate: todayDateString(), dailyCap: 40 });
+  it('the old "refused twice" flag no longer blocks Naukri', async () => {
+    await saveSettings({ naukriLimitHitDate: todayDateString() });
+    expect(await isPlatformBlockedToday('naukri')).toBe(false);
+  });
+
+  it('Naukri\'s quota message does not inflate the applied count', async () => {
+    await saveSettings({ naukriQuotaHitDate: todayDateString(), dailyCap: 40 });
     expect(await countAppliedToday('naukri')).toBe(0);
     expect(await isPlatformBlockedToday('naukri')).toBe(true);
   });
@@ -34,13 +39,13 @@ describe('applied today vs. blocked today', () => {
       job('d', { status: 'failed' }),
       job('e', { status: 'applied', appliedAt: now, platform: 'linkedin' }),
     ]);
-    await saveSettings({ naukriLimitHitDate: todayDateString() });
+    await saveSettings({ naukriQuotaHitDate: todayDateString() });
     expect(await countAppliedToday('naukri')).toBe(2);
     expect(await countAppliedToday('linkedin')).toBe(1);
   });
 
   it('a block from an earlier day has expired', async () => {
-    await saveSettings({ naukriLimitHitDate: '2020-01-01' });
+    await saveSettings({ naukriQuotaHitDate: '2020-01-01' });
     expect(await isPlatformBlockedToday('naukri')).toBe(false);
   });
 
