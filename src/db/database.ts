@@ -127,13 +127,13 @@ export function jobPlatform(job: Pick<Job, 'platform'>): Platform {
 }
 
 /**
- * True when the platform itself stopped accepting applies today (its daily limit, or Naukri refusing every apply).
- * Kept apart from countAppliedToday: being blocked is not the same as having applied, and it only stops applying
- * ON that platform - company websites found through it are separate sites and carry on.
+ * True when the platform itself said today's apply limit is used up (Naukri's "apply quota exhausted" message,
+ * LinkedIn's Easy Apply limit). Kept apart from countAppliedToday: being stopped is not the same as having applied,
+ * and it only stops applying ON that platform - company websites found through it are separate sites and carry on.
  */
 export async function isPlatformBlockedToday(platform: Platform = 'naukri'): Promise<boolean> {
   const settings = await getSettings();
-  const hitDate = platform === 'linkedin' ? settings.linkedin.limitHitDate : settings.naukriLimitHitDate;
+  const hitDate = platform === 'linkedin' ? settings.linkedin.limitHitDate : settings.naukriQuotaHitDate;
   return hitDate === todayDateString();
 }
 

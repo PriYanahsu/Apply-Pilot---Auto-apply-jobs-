@@ -91,7 +91,8 @@ export interface Settings {
   autoAnswerPreferences: boolean;
   answerMode: 'ai' | 'manual'; // 'ai': the AI answers every screening question; 'manual': you answer them in Review
   factOverrides: Facts; // ONLY corrections you typed; everything else comes from profile.autoFacts
-  naukriLimitHitDate?: string; // 'YYYY-MM-DD' when Naukri said "daily apply limit reached"
+  naukriQuotaHitDate?: string; // 'YYYY-MM-DD' when Naukri said "your apply quota for the day has been exhausted"
+  naukriLimitHitDate?: string; // no longer read: older versions also set it when Naukri refused 2 applies in a row
   resumeText?: string;
   resumeFileName?: string;
   resumeFileData?: string; // the resume PDF as a data: URL, uploaded into company-website forms

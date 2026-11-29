@@ -98,7 +98,7 @@ async function clickAndHandleResult(job: Job, settings: Settings, profile: Candi
   await log('8-apply', `After clicking Apply: ${result.result} (${result.detail})`, { jobId: job.jobId });
 
   if (result.result === 'daily_limit') {
-    await saveSettings({ naukriLimitHitDate: todayDateString() });
+    await saveSettings({ naukriQuotaHitDate: todayDateString() });
     throw makeError('DAILY_LIMIT', "Naukri says today's apply limit is reached. Try again tomorrow.");
   }
   if (result.result === 'external') {
@@ -126,42 +126,19 @@ async function clickAndHandleResult(job: Job, settings: Settings, profile: Candi
   return confirmAppliedOnNaukri(job.jobId, job.url, qa);
 }
 
-// Applications Naukri refused in a row WITHOUT any screening question (or with its account code 403009): that is
-// Naukri refusing your account for now (its limit / bot check), not the job. Applying on would only look worse.
-const REFUSALS_IN_A_ROW_TO_STOP = 2;
-// Naukri's "not accepting applies from this account right now" code. It comes back with or without screening
-// questions (seen on every job for the rest of the day), so it never means your answer was wrong.
-const ACCOUNT_REFUSAL_CODE = 403009;
-let refusedInARow: string[] = [];
-
 /**
- * Naukri received the application and REFUSED it (its confirmation page shows a code other than 200,
- * e.g. 406 = not acceptable). After screening questions: usually an answer or the recruiter's criteria did not
- * match - marked failed, NOT retried. Without questions or with code 403009, twice in a row: Naukri refuses every apply for now - the run
- * stops Naukri applying for today (DAILY_LIMIT) and those jobs go back to the queue for another day.
+ * Naukri received the application and REFUSED it (its confirmation page shows a code other than 200, e.g. 403009 or
+ * 406). Naukri does not say why. The job is marked failed with the code, NOT retried, and the run goes on to the next
+ * job. Only Naukri's own "apply quota exhausted" message stops applying for the day (see 'daily_limit' above).
  */
 async function markRejectedByNaukri(jobId: string, code: number, pageUrl: string, hadQuestions: boolean): Promise<ApplyOutcome> {
   await log('8-apply', `REFUSED by Naukri (code ${code}): ${pageUrl}`, { jobId, level: 'warn' });
-  if (!hadQuestions || code === ACCOUNT_REFUSAL_CODE) {
-    refusedInARow.push(jobId);
-    if (refusedInARow.length >= REFUSALS_IN_A_ROW_TO_STOP) {
-      const refused = refusedInARow;
-      refusedInARow = [];
-      for (const id of refused) await updateJob(id, { status: 'queued', error: `Naukri refused applying (code ${code}) - tried again on another day` });
-      await saveSettings({ naukriLimitHitDate: todayDateString() });
-      throw makeError('DAILY_LIMIT', `Naukri refused ${refused.length} applications in a row (code ${code}) - it is not accepting applies from your account right now. Naukri applying stops for today; those jobs stay queued.`);
-    }
-    await updateJob(jobId, { status: 'failed', error: `Naukri refused this application (code ${code})${hadQuestions ? '' : ' without any screening question'} - if the next one is refused too, Naukri applying stops for today and both go back to the queue.` });
-    return 'failed';
-  }
-  refusedInARow = [];
-  const reason = `Naukri refused this application (code ${code}). Usually a screening answer was not accepted or the recruiter's criteria did not match. Check Debug > Snapshots ("chatbot before answering") and the Q/A lines in the log.`;
-  await updateJob(jobId, { status: 'failed', error: reason });
+  const hint = hadQuestions ? ' Check the Q/A lines in the log and Debug > Snapshots ("chatbot before answering") to see what was answered.' : '';
+  await updateJob(jobId, { status: 'failed', error: `Naukri did not accept this application (code ${code}) - Naukri does not say why.${hint}` });
   return 'failed';
 }
 
 async function markApplied(jobId: string, qa: Job['qa'], how: string): Promise<ApplyOutcome> {
-  refusedInARow = [];
   await updateJob(jobId, { status: 'applied', appliedAt: new Date().toISOString(), qa, error: undefined, pendingQuestion: undefined });
   await log('8-apply', `APPLIED - ${how}`, { jobId });
   return 'applied';

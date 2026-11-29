@@ -37,7 +37,7 @@ async function countOutcome(runId: number, outcome: ApplyOutcome): Promise<void>
 /** Returns a reason to stop applying, or null to keep going. */
 async function reasonToStop(run: Run, maxApplies: number, dailyCap: number): Promise<string | null> {
   if (run.counters.appliesThisRun >= maxApplies) return `Reached this run's limit of ${maxApplies} applies`;
-  if (await isPlatformBlockedToday('naukri')) return 'Naukri is not accepting applies from your account today - applying stops until tomorrow';
+  if (await isPlatformBlockedToday('naukri')) return "Naukri said today's apply quota is used up - applying stops until tomorrow";
   const appliedToday = await countAppliedToday();
   if (appliedToday >= dailyCap) return `Daily cap reached (${appliedToday}/${dailyCap})`;
   return null;

@@ -28,7 +28,7 @@ function formSettings(settings: Settings): Partial<Settings> {
   const {
     dryRun: _dryRun, debugMode: _debugMode, minScore: _minScore, maxNewJobsPerRun: _maxNewJobs, maxAppliesPerRun: _maxApplies, dailyCap: _dailyCap,
     platform: _platform, linkedin: _linkedin, answerMode: _answerMode, profileEdits: _profileEdits, resumeText: _resumeText, resumeFileName: _resumeFileName,
-    resumeFileData: _resumeFileData, geminiApiKey: _geminiApiKey, naukriLimitHitDate: _naukriLimitHitDate,
+    resumeFileData: _resumeFileData, geminiApiKey: _geminiApiKey, naukriLimitHitDate: _naukriLimitHitDate, naukriQuotaHitDate: _naukriQuotaHitDate,
     ...form
   } = settings;
   return form;

@@ -37,16 +37,16 @@ async function requeueReviewJobs(): Promise<number> {
   return waiting.length;
 }
 
-// Older versions failed a job for good when Naukri answered 403009 after screening questions, blaming the answers.
-// 403009 is Naukri refusing the account for the day, so those jobs go back to the queue once (newer failures
-// carry a different message and are never picked up here).
+// Older versions failed a job for good when Naukri answered 403009 after screening questions and blamed the answers.
+// That code came back on every job that day, answers or not, so those jobs go back to the queue once (newer
+// failures carry a different message and are never picked up here).
 const OLD_ACCOUNT_REFUSAL_ERROR = 'Naukri refused this application (code 403009). Usually a screening answer was not accepted';
 
 async function rescoreAccountRefusals(): Promise<void> {
   const failed = await db.jobs.where('status').equals('failed').toArray();
   for (const job of failed) {
     if (jobPlatform(job) !== 'naukri' || !job.error?.startsWith(OLD_ACCOUNT_REFUSAL_ERROR)) continue;
-    await updateJob(job.jobId, { status: 'scored', error: 'Naukri refused it with code 403009 (your account, not your answers) - back in the queue' });
+    await updateJob(job.jobId, { status: 'scored', error: 'Naukri did not accept it earlier (code 403009) - back in the queue for another try' });
   }
 }
 
@@ -79,5 +79,5 @@ export async function queueJobs(runId: number): Promise<void> {
   const toQueue = candidates.sort(compareForQueue).slice(0, Math.max(0, room - alreadyQueued - retried));
   for (const job of toQueue) await updateJob(job.jobId, { status: 'queued' });
   await bumpCounter(runId, 'queued', toQueue.length);
-  await log('7-queue', `Queued ${toQueue.length} new jobs (${alreadyQueued} already queued). Applied today: ${appliedToday}/${effectiveDailyCap(settings.dailyCap)}, room this run: ${room}${blocked ? ' (Naukri is not accepting applies today)' : ''}`);
+  await log('7-queue', `Queued ${toQueue.length} new jobs (${alreadyQueued} already queued). Applied today: ${appliedToday}/${effectiveDailyCap(settings.dailyCap)}, room this run: ${room}${blocked ? " (Naukri said today's apply quota is used up)" : ''}`);
 }
