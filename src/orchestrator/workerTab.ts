@@ -123,6 +123,8 @@ async function sendRaw(tabId: number, command: AnyContentCommand, timeoutMs: num
   }
 }
 
+export const CONTENT_SCRIPT_SILENT = 'Content script not responding on the worker tab';
+
 /** The content script loads a moment after the page; ping until it answers. */
 async function waitForContentScript(tabId: number, frameId?: number): Promise<void> {
   for (let attempt = 1; attempt <= PING_ATTEMPTS; attempt += 1) {
@@ -131,7 +133,7 @@ async function waitForContentScript(tabId: number, frameId?: number): Promise<vo
       if (reply?.ok) return;
     } catch (error) {
       if (attempt === PING_ATTEMPTS) {
-        throw makeError('TIMEOUT', `Content script not responding on the worker tab: ${String(error)}`);
+        throw makeError('TIMEOUT', `${CONTENT_SCRIPT_SILENT}: ${String(error)}`);
       }
     }
     await sleep(PING_RETRY_DELAY_MS);

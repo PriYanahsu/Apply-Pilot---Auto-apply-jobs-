@@ -15,7 +15,8 @@ import type { AtsAdapter } from './adapters';
 import { cleanText, deepQueryAll, findClickableByText, firstVisible, isVisible, pageText as readPageText } from './dom';
 
 // Not "thank you for your interest in": job pages greet visitors with it before anything is sent.
-const SUCCESS_TEXT = /your response has been recorded|you('ve| have) already responded|thank you for (applying|your application)|thanks for applying|application (has been |was )?(successfully )?(submitted|received|sent|completed)|successfully (submitted|applied)|we (have )?received your application|you have (successfully )?applied|your application is (complete|on its way)/i;
+// Exported: after Submit, the company step also checks it on a job page the site sent us back to (Zoho Recruit).
+export const SUCCESS_TEXT = /your response has been recorded|you('ve| have) already responded|thank you for (applying|your application|submitting)|thanks for (applying|submitting)|application (has been |was )?(successfully )?(submitted|received|sent|completed)|(successfully|already) (submitted|applied)|(applied|submitted) successfully|we (have )?received your application|you have (successfully )?applied|your application is (complete|on its way)/i;
 // /formResponse = Google Forms after Submit (its message can be anything the form owner wrote).
 const SUCCESS_PATH = /\/(thanks|thank-you|thankyou|confirmation|submitted|application_confirmation|success|applied|formResponse)(\/|$|\?)/i;
 const CLOSED_TEXT = /no longer (available|accepting|open|active)|position (has been )?(filled|closed)|job (posting )?(is |has )?(closed|expired|been removed)|this job has expired|job not found|page not found|requisition (is )?(closed|no longer)|not accepting applications/i;
@@ -55,7 +56,7 @@ export function findApplyControl(doc: Document, adapter: AtsAdapter | null): App
 }
 
 function successHeading(doc: Document, adapter: AtsAdapter | null): string {
-  const candidates = deepQueryAll<HTMLElement>(doc, 'h1, h2, h3, h4, [role="status"], [role="alert"], [role="dialog"] p, [data-automation-id*="ongratulation"], .thank-you, .confirmation, [class*="success"]').filter(isVisible);
+  const candidates = deepQueryAll<HTMLElement>(doc, 'h1, h2, h3, h4, [role="status"], [role="alert"], [aria-live], [role="dialog"] p, [data-automation-id*="ongratulation"], .thank-you, .confirmation, [class*="success"], [class*="toast"], [class*="snackbar"], [class*="notification"], [class*="thank"]').filter(isVisible);
   for (const element of candidates) {
     const text = cleanText(element.textContent);
     if (text.length > 400) continue;

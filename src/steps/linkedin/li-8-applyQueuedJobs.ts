@@ -8,7 +8,7 @@
 import {
   LINKEDIN_DELAY_AFTER_APPLY_MS, LINKEDIN_DELAY_BETWEEN_JOB_PAGES_MS, LINKEDIN_LONG_BREAK_EVERY_N_APPLIES, LINKEDIN_LONG_BREAK_MS,
 } from '../../config';
-import { countAppliedToday, db, getProfile, getSettings, jobPlatform } from '../../db/database';
+import { countAppliedToday, db, getProfile, getSettings, isPlatformBlockedToday, jobPlatform } from '../../db/database';
 import type { Job, Run } from '../../db/types';
 import { handleJobError, resetSelectorStreak } from '../../orchestrator/jobFailures';
 import { bumpCounter, checkpoint, loadRun, WAIT_REASONS, waitWithCheckpoints } from '../../orchestrator/runState';
@@ -41,6 +41,7 @@ export async function applyQueuedLinkedInJobs(runId: number): Promise<void> {
     const run = await loadRun(runId);
     const cap = linkedInDailyCap(settings.linkedin.dailyCap);
     if (run.counters.appliesThisRun >= (run.maxApplies ?? settings.linkedin.maxAppliesPerRun)) return log('li-8-apply', 'Reached this run\'s LinkedIn limit');
+    if (await isPlatformBlockedToday('linkedin')) return log('li-8-apply', 'LinkedIn says your Easy Apply limit is reached - applying stops until tomorrow');
     if ((await countAppliedToday('linkedin')) >= cap) return log('li-8-apply', `LinkedIn daily cap reached (${cap})`);
     const job = await nextJob(run);
     if (!job) return log('li-8-apply', 'LinkedIn queue is empty');
