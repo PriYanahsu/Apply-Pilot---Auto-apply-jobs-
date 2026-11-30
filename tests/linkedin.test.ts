@@ -158,3 +158,27 @@ describe('LinkedIn job page in an unknown layout', () => {
     expect(detail.description).not.toContain('My Network');
   });
 });
+
+describe('LinkedIn text pasted with a broken encoding', () => {
+  it('"â\u0080\u0093" becomes "–" and normal accents stay', async () => {
+    const { repairMojibake } = await import('../src/linkedin/dom');
+    expect(repairMojibake('Java Full Stack Developer â\u0080\u0093 Immediate Joiners')).toBe('Java Full Stack Developer – Immediate Joiners');
+    expect(repairMojibake('Café Société')).toBe('Café Société');
+  });
+});
+
+describe('LinkedIn plain (server-rendered) search results, used when the tab cannot draw its cards', () => {
+  it('reads id, title, company and location from the seeMoreJobPostings HTML', async () => {
+    const { readLinkedInSearchPage } = await import('../src/linkedin/readSearchPage');
+    const html = `<!DOCTYPE html><li><div class="base-card base-search-card job-search-card" data-entity-urn="urn:li:jobPosting:4495608838">
+      <a class="base-card__full-link" href="https://in.linkedin.com/jobs/view/react-frontend-developer-at-capco-4495608838?position=1"><span class="sr-only">React Frontend Developer</span></a>
+      <div class="base-search-card__info"><h3 class="base-search-card__title">React Frontend Developer</h3>
+      <h4 class="base-search-card__subtitle"><a href="https://in.linkedin.com/company/capco">Capco</a></h4>
+      <div class="base-search-card__metadata"><span class="job-search-card__location">Pune District, Maharashtra, India</span>
+      <time class="job-search-card__listdate" datetime="2026-11-29">1 day ago</time></div></div></div></li>`;
+    const cards = readLinkedInSearchPage(new DOMParser().parseFromString(html, 'text/html'));
+    expect(cards).toHaveLength(1);
+    expect(cards[0]).toMatchObject({ jobId: 'li-4495608838', title: 'React Frontend Developer', company: 'Capco', location: 'Pune District, Maharashtra, India', postedText: '1 day ago' });
+  });
+});
+

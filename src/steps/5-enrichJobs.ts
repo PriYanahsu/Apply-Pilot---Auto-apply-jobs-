@@ -68,7 +68,9 @@ async function enrichOneJob(runId: number, job: Job): Promise<void> {
     location: job.location || detail.location, preferredSkills: detail.preferredSkills, naukriMatch: detail.naukriMatch,
   };
 
-  const naukriSaysNo = naukriMismatch(detail.naukriMatch, settings.skipWhenNaukriSaysNo);
+  // No cities in Setup = anywhere in India: Naukri's Location ✗ (checked against your Naukri preferred cities) is then no reason to skip.
+  const skip = { ...settings.skipWhenNaukriSaysNo, location: settings.skipWhenNaukriSaysNo.location && settings.locations.length > 0 };
+  const naukriSaysNo = naukriMismatch(detail.naukriMatch, skip);
   if (naukriSaysNo && detail.applyType === 'naukri') {
     await updateJob(job.jobId, { ...changes, status: 'filtered_out', filterReason: `Naukri's match score says no: ${naukriSaysNo}` });
     await bumpCounter(runId, 'filtered');

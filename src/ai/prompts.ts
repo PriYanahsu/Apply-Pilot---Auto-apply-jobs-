@@ -255,6 +255,10 @@ Rules:
   personal numbers (salary, notice days, dates, IDs, scores).
 - Option questions (select / custom_select / radio): copy ONE option exactly as written in OPTIONS (several only for
   checkbox). Choosing the closest option to the resume is fine; confidence = how well it fits.
+- Skills / tags boxes ("Skill Set", "Key skills", PLACEHOLDER "add skills"): 4-6 of the candidate's skills that fit
+  this job, one skill per entry in the answer list.
+- Link boxes: a URL only goes into the box for that same site (the LinkedIn URL only into a LinkedIn box). A box for a
+  site with no link in the facts (X / Twitter, Dribbble, Behance...) -> answer [] and confidence 0.
 - Numbers: digits only, in the unit the question asks ("12" for LPA, "1200000" for an annual amount in rupees).
 - Dates: in the format shown in PLACEHOLDER, else MM/YYYY.
 - Yes/No: "Yes" or "No". Willingness questions (relocate, shifts, travel, office, background check, immediate

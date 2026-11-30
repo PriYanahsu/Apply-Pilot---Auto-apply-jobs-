@@ -32,7 +32,7 @@ describe("Naukri's apply-on-company-site page", () => {
   it('never takes an ad or footer link for the company - it reports the page instead', async () => {
     document.body.innerHTML = `${NAUKRI_CHROME}<a href="https://some-ad-network.example/banner">Big sale</a>`;
     await expect(readAcpCompanyLink()).rejects.toMatchObject({ code: 'SELECTOR_MISSING' });
-  }, 10_000);
+  }, 20_000);
 });
 
 describe('when no company link is found', () => {
@@ -72,13 +72,13 @@ describe('the address Naukri tried to open (blocked new tab)', () => {
     forgetOpenedAddress();
     sessionStorage.setItem('applypilot:opened', JSON.stringify({ url: 'https://old.example.com/job', at: Date.now() - 5 * 60_000 }));
     await expect(readAcpCompanyLink()).rejects.toMatchObject({ code: 'SELECTOR_MISSING' });
-  }, 10_000);
+  }, 20_000); // the "no link" path waits the real ACP_WAIT_MS (6 s); 10 s was too tight when the whole suite runs
 
   it('never takes a Naukri sister site even if Naukri opened it', async () => {
     document.body.innerHTML = NAUKRI_CHROME;
     sessionStorage.setItem('applypilot:opened', JSON.stringify({ url: 'https://www.ambitionbox.com/salaries?utm_source=naukri', at: Date.now() }));
     await expect(readAcpCompanyLink()).rejects.toMatchObject({ code: 'SELECTOR_MISSING' });
-  }, 10_000);
+  }, 20_000);
 });
 
 describe('on the job page, after clicking "Apply on company site" (Chrome blocked the new tab)', () => {

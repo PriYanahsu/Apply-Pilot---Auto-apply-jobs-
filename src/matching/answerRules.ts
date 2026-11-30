@@ -120,6 +120,9 @@ export function bestOptionMatch(answer: string, options: string[]): string | nul
   const clean = answer.trim().toLowerCase();
   const exact = options.find((option) => option.trim().toLowerCase() === clean);
   if (exact) return exact;
+  // "🇮🇳 India +91" / "India (+91)" is "India": compare without flags, symbols and dialling codes.
+  const bare = options.find((option) => bareOption(option) === clean);
+  if (bare) return bare;
   if (/^(yes|no)\b/.test(clean)) {
     // Whole word only: "No" must not pick "Not yet", "None of these" or "Notice period...".
     const word = clean.startsWith('yes') ? 'yes' : 'no';
@@ -138,7 +141,15 @@ export function bestOptionMatch(answer: string, options: string[]): string | nul
     if (inRange) return inRange;
   }
   const containing = options.filter((option) => clean.includes(option.trim().toLowerCase()) || option.trim().toLowerCase().includes(clean));
-  return containing.length === 1 ? (containing[0] ?? null) : null;
+  if (containing.length === 1) return containing[0] ?? null;
+  // Several contain it ("British Indian Ocean Territory", "India +91"): the one that STARTS with the answer as a word.
+  const wordStart = new RegExp(`^${clean.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`);
+  const starting = containing.filter((option) => wordStart.test(bareOption(option)));
+  return starting.length === 1 ? (starting[0] ?? null) : null;
+}
+
+function bareOption(option: string): string {
+  return option.replace(/^[^\p{L}\p{N}]+/u, '').replace(/\s*\(?\+\d[\d\s-]*\)?\s*$/, '').trim().toLowerCase();
 }
 
 /** Yes for willingness questions when the user allowed it - but only if "Yes" is a valid answer. */

@@ -8,7 +8,7 @@
  */
 import type { z } from 'zod';
 import {
-  CHATBOT_ANSWER_TIMEOUT_MS, CONTENT_COMMAND_TIMEOUT_MS, NAUKRI_LOGIN_URL_MARKERS, PAGE_LOAD_TIMEOUT_MS, PAGE_SETTLE_DELAY_MS,
+  CHATBOT_ANSWER_TIMEOUT_MS, CONTENT_COMMAND_TIMEOUT_MS, NAUKRI_LOGIN_URL_MARKERS, NON_NAUKRI_LOAD_WAIT_MS, PAGE_LOAD_TIMEOUT_MS, PAGE_SETTLE_DELAY_MS,
 } from '../config';
 import { db } from '../db/database';
 import { makeError } from '../shared/errors';
@@ -17,7 +17,7 @@ import type { AnyContentCommand, CommandResult } from '../shared/messages';
 import { randomDelay, sleep } from '../shared/sleep';
 
 const WORKER_TAB_STORAGE_KEY = 'workerTabId';
-const PING_ATTEMPTS = 10;
+const PING_ATTEMPTS = 20; // a page loading in a hidden tab can take a while before its script answers
 const PING_RETRY_DELAY_MS = 500;
 
 // Two callers asking at the same moment must get the SAME tab, never two new ones.
@@ -48,12 +48,12 @@ async function findOrCreateWorkerTab(): Promise<number> {
   return tab.id;
 }
 
-function waitForTabComplete(tabId: number): Promise<void> {
+function waitForTabComplete(tabId: number, timeoutMs: number): Promise<void> {
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
       chrome.tabs.onUpdated.removeListener(listener);
-      reject(makeError('TIMEOUT', `Page did not finish loading in ${PAGE_LOAD_TIMEOUT_MS} ms`));
-    }, PAGE_LOAD_TIMEOUT_MS);
+      reject(makeError('TIMEOUT', `Page did not finish loading in ${timeoutMs} ms`));
+    }, timeoutMs);
     function listener(updatedTabId: number, changeInfo: { status?: string }) {
       if (updatedTabId !== tabId || changeInfo.status !== 'complete') return;
       clearTimeout(timer);
@@ -66,17 +66,31 @@ function waitForTabComplete(tabId: number): Promise<void> {
 
 /** Opens `url` in the worker tab, waits for it to load and settle. Returns the final URL (after redirects). */
 export async function navigateWorkerTab(url: string): Promise<string> {
+  try {
+    return await navigateOnce(url);
+  } catch (error) {
+    // The worker tab was closed (by you, or by a browser / extension reload) while a job used it: open a new one.
+    if (!/no tab with id/i.test(String(error))) throw error;
+    await chrome.storage.session.remove(WORKER_TAB_STORAGE_KEY);
+    return navigateOnce(url);
+  }
+}
+
+async function navigateOnce(url: string): Promise<string> {
   const tabId = await getWorkerTabId();
-  const loaded = waitForTabComplete(tabId);
+  // LinkedIn (and many career sites) never reach "complete": waiting the full 30 s cost ~30 s per LinkedIn job page
+  // although the page is usable after ~2 s. Their readers wait for the content they need themselves.
+  const strict = new URL(url).hostname.endsWith('naukri.com');
+  const loaded = waitForTabComplete(tabId, strict ? PAGE_LOAD_TIMEOUT_MS : NON_NAUKRI_LOAD_WAIT_MS);
   // If the update itself fails (tab closed), `loaded` must not reject later with nobody listening.
   loaded.catch((error) => console.log('[workerTab] load wait ended', url, error));
   await chrome.tabs.update(tabId, { url });
   try {
     await loaded;
   } catch (error) {
-    // LinkedIn and many company career sites keep loading things forever; the page is usable long before
-    // "complete". Naukri keeps the strict check.
-    if (new URL(url).hostname.endsWith('naukri.com')) throw error;
+    // LinkedIn and many career sites keep loading things forever; the page is usable long before "complete".
+    // Naukri too, sometimes (an ad / tracker that never ends failed a whole job after 30 s): go on, the reader that
+    // runs next waits for the content it needs and fails precisely if the page really is broken.
     console.log('[workerTab] page still loading after the timeout - continuing', url, error);
   }
   // Naukri renders most content with JavaScript after the load event, so give it a human-like moment.

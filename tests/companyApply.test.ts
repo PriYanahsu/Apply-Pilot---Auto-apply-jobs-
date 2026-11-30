@@ -103,3 +103,13 @@ describe('company form reader', () => {
     expect(document.getElementById('b')?.getAttribute('data-ap-key')).toBe('f0');
   });
 });
+
+describe('assist "Fill this page": the company the page belongs to', () => {
+  it('reads it from the tab title, else the job board slug, else the site name', async () => {
+    const { companyOfPage } = await import('../src/steps/company/assistFill');
+    expect(companyOfPage('https://jobs.ashbyhq.com/linear/d3bc/application', 'Senior / Staff Fullstack Engineer @ Linear')).toBe('Linear');
+    expect(companyOfPage('https://jobs.lever.co/cred/224c/apply', 'CRED - Backend Engineer')).toBe('Cred');
+    expect(companyOfPage('https://job-boards.greenhouse.io/gitlab/jobs/1', 'Job Application for Senior Support Engineer at GitLab')).toBe('GitLab');
+    expect(companyOfPage('https://careers.infosys.com/jobs/1', '')).toBe('Infosys');
+  });
+});

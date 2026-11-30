@@ -12,13 +12,13 @@
  */
 import { askGemini } from '../../ai/gemini';
 import { formFillPrompt, profileTextPrompt, type FormPromptField } from '../../ai/prompts';
-import { COMPANY_AI_MAX_OPTIONS, COMPANY_MAX_REPEATER_BLOCKS, LINKEDIN_DELAY_BETWEEN_FIELDS_MS, MAX_EXPLAIN_ANSWER_CHARS, MAX_TEXT_ANSWER_CHARS, MIN_ANSWER_CONFIDENCE } from '../../config';
+import { COMPANY_AI_MAX_OPTIONS, COMPANY_DELAY_BETWEEN_FIELDS_MS, COMPANY_MAX_REPEATER_BLOCKS, MAX_EXPLAIN_ANSWER_CHARS, MAX_TEXT_ANSWER_CHARS, MIN_ANSWER_CONFIDENCE } from '../../config';
 import { db, getEffectiveFacts, jobPlatform, saveSettings, updateJob } from '../../db/database';
 import type { CandidateProfile, Job, QaItem, Settings } from '../../db/types';
 import { findSavedAnswer } from '../../matching/answerRules';
 import type { CompanyClient } from '../../orchestrator/companyClient';
 import { isRunLevelError } from '../../orchestrator/jobFailures';
-import { errorMessage } from '../../shared/errors';
+import { errorCode, errorMessage } from '../../shared/errors';
 import { log } from '../../shared/log';
 import {
   companyFillSchema, companyFormSchema, emptySchema, optionsSchema, clickedSchema,
@@ -286,6 +286,11 @@ function profileWordsOf(ctx: PageContext): Set<string> {
   return new Set(text.split(/[^a-z0-9]+/).filter((word) => word.length > 3 && !common.has(word)));
 }
 
+/** A box collecting several skills / tags: it has no fixed list to read first. */
+function isTagField(field: CompanyField): boolean {
+  return field.kind === 'typeahead' && /skill|tag/i.test(`${field.label} ${field.placeholder}`);
+}
+
 /** One Gemini call for every open question on the page. Returns answers it is confident about. */
 async function batchAnswers(fields: CompanyField[], ctx: PageContext): Promise<Map<string, Answer>> {
   const answers = new Map<string, Answer>();
@@ -310,7 +315,8 @@ async function batchAnswers(fields: CompanyField[], ctx: PageContext): Promise<M
       if (item.confidence < minimum) continue;
       const valid = hasOptions ? validateAgainstOptions(item.answer, field.options) : item.answer.map((text) => shortenAnswer(text, maxCharsFor(field, identifyField(field))));
       if (!valid || valid.length === 0 || valid.every((text) => !text)) continue;
-      answers.set(field.key, { answer: field.kind === 'checkbox' ? valid : [valid[0] as string], source: 'gemini' });
+      const several = field.kind === 'checkbox' || isTagField(field);
+      answers.set(field.key, { answer: several ? valid : [valid[0] as string], source: 'gemini' });
     }
   } catch (error) {
     if (isRunLevelError(error)) throw error;
@@ -328,12 +334,28 @@ async function singleAnswer(field: CompanyField, options: string[], ctx: PageCon
   return { answer: options.length > 0 ? answer : answer.map((text) => shortenAnswer(text, maxCharsFor(field, identifyField(field)))), source: resolved.source };
 }
 
+/**
+ * Fills one question. Sites that redraw the form (Ashby after the resume autofill, React re-renders) drop the key we
+ * put on a box: then the page is read again, the same question found by its label, and filled under its new key.
+ */
+async function sendFill(field: CompanyField, answer: string[], ctx: PageContext) {
+  try {
+    return await ctx.client.send({ type: 'CO_FILL_FIELD', key: field.key, kind: field.kind, answer }, companyFillSchema, ctx.job.jobId);
+  } catch (error) {
+    if (errorCode(error) !== 'SELECTOR_MISSING') throw error;
+    const same = (await readForm(ctx)).fields.find((item) => item.label === field.label && item.kind === field.kind && item.section === field.section);
+    if (!same) throw error;
+    field.key = same.key;
+    return ctx.client.send({ type: 'CO_FILL_FIELD', key: field.key, kind: field.kind, answer }, companyFillSchema, ctx.job.jobId);
+  }
+}
+
 async function fillOne(field: CompanyField, answer: Answer, ctx: PageContext, contextFor: FieldContext): Promise<UnansweredQuestion | null> {
   if (field.kind === 'email' && !answer.answer[0]?.includes('@')) {
     await log(ctx.step, `Not typing "${answer.answer[0]}" into the email box "${field.label}"`, { jobId: ctx.job.jobId, level: 'warn' });
     return field.required ? { question: field.label, inputType: 'text', options: [], reason: 'An email box got an answer that is not an email address' } : null;
   }
-  let result = await ctx.client.send({ type: 'CO_FILL_FIELD', key: field.key, kind: field.kind, answer: answer.answer }, companyFillSchema, ctx.job.jobId);
+  let result = await sendFill(field, answer.answer, ctx);
   let final = answer;
   if (!result.filled && result.options.length > 0) {
     // The answer was not one of the real choices (a dropdown we could not read before): choose again from them.
@@ -347,7 +369,7 @@ async function fillOne(field: CompanyField, answer: Answer, ctx: PageContext, co
       return { question: field.label, inputType: INPUT_TYPE_FOR_KIND[field.kind], options: result.options, reason: retry.problem };
     }
     final = retry;
-    result = await ctx.client.send({ type: 'CO_FILL_FIELD', key: field.key, kind: field.kind, answer: retry.answer }, companyFillSchema, ctx.job.jobId);
+    result = await sendFill(field, retry.answer, ctx);
   }
   if (!result.filled) {
     if (!field.required) return null;
@@ -356,7 +378,7 @@ async function fillOne(field: CompanyField, answer: Answer, ctx: PageContext, co
   ctx.qa.push({ question: field.label, answer: final.answer.join(' | '), source: final.source });
   await updateJob(ctx.job.jobId, { qa: ctx.qa });
   await log(ctx.step, `Q (${field.kind}${field.section ? `, ${field.section}` : ''}): ${field.label} -> A: ${final.answer.join(' | ').slice(0, 160)} [${final.source}]`, { jobId: ctx.job.jobId });
-  await randomDelay(LINKEDIN_DELAY_BETWEEN_FIELDS_MS);
+  await randomDelay(COMPANY_DELAY_BETWEEN_FIELDS_MS);
   return null;
 }
 
@@ -416,27 +438,35 @@ export async function fillCompanyPage(
   }
 
   // Dropdowns that only show their choices when opened: read them so the AI picks from the real list.
-  for (const field of forAi.filter((item) => item.kind === 'custom_select' && item.options.length === 0)) {
+  // React Select / Workday boxes show their choices only when opened: read them so the AI picks a real one.
+  for (const field of forAi.filter((item) => (item.kind === 'custom_select' || item.kind === 'typeahead') && item.options.length === 0 && !isTagField(item))) {
     field.options = (await client.send({ type: 'CO_READ_OPTIONS', key: field.key }, optionsSchema, job.jobId)).options;
   }
   for (const [key, answer] of await batchAnswers(forAi, ctx)) answers.set(key, answer);
 
+  // A question nobody can answer (or a box that refuses its answer) does not stop the page: every other question is
+  // still filled, so you (or the next try) only have that one left. The first problem is reported at the end.
+  let firstProblem: UnansweredQuestion | null = null;
+  const problem = (field: CompanyField, reason: string, options: string[] = field.options) => {
+    firstProblem ??= { question: field.label, inputType: INPUT_TYPE_FOR_KIND[field.kind], options, reason };
+  };
   for (const [index, field] of fields.entries()) {
     if (!mustFill(field)) continue;
     let answer = answers.get(field.key);
     if (!answer) {
       if (!field.required) continue;
-      if (isSensitiveIdField(field)) return { question: field.label, inputType: INPUT_TYPE_FOR_KIND[field.kind], options: [], reason: 'This form asks for an ID number, bank detail or password. ApplyPilot never stores or fills these - fill it yourself on the site.' };
-      if (isConsentField(field) && !aiMayAnswer(field, settings)) return { question: field.label, inputType: INPUT_TYPE_FOR_KIND[field.kind], options: field.options, reason: 'A required agreement question. Turn on "Tick privacy / consent boxes" in Setup, or answer it yourself.' };
-      if (isEeoField(field)) return { question: field.label, inputType: INPUT_TYPE_FOR_KIND[field.kind], options: field.options, reason: 'A required diversity question with no "prefer not to say" choice. Diversity answers never come from the AI - answer it yourself.' };
+      if (isSensitiveIdField(field)) { problem(field, 'This form asks for an ID number, bank detail or password. ApplyPilot never stores or fills these - fill it yourself on the site.', []); continue; }
+      if (isConsentField(field) && !aiMayAnswer(field, settings)) { problem(field, 'A required agreement question. Turn on "Tick privacy / consent boxes" in Setup, or answer it yourself.'); continue; }
+      if (isEeoField(field)) { problem(field, 'A required diversity question with no "prefer not to say" choice. Diversity answers never come from the AI - answer it yourself.'); continue; }
       const single = manual ? { problem: 'Manual mode: waiting for your answer in the Review tab' } : await singleAnswer(field, choicesAfterRefusal(field), ctx);
-      if ('problem' in single) return { question: field.label, inputType: INPUT_TYPE_FOR_KIND[field.kind], options: field.options, reason: single.problem };
+      if ('problem' in single) { problem(field, single.problem); continue; }
       answer = single;
     }
     const stopped = await fillOne(field, answer, ctx, contextAt(index));
-    if (stopped) return stopped;
+    if (stopped) firstProblem ??= stopped;
   }
-  return verifyContactFields(ctx);
+  const contactProblem = await verifyContactFields(ctx);
+  return firstProblem ?? contactProblem;
 }
 
 /** Reads the page back: every contact box must now show your value. One more try for any that does not. */

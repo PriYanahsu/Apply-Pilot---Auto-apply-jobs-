@@ -57,3 +57,22 @@ describe('applied today vs. blocked today', () => {
     expect(await countAppliedToday('linkedin')).toBe(0);
   });
 });
+
+describe('Naukri has no ApplyPilot limit of its own', () => {
+  beforeEach(async () => {
+    await db.settings.clear();
+  });
+
+  it('a saved old limit (40 a day / 20 a run) is raised once to 500; a number typed afterwards is kept', async () => {
+    await db.settings.put({ ...(await getSettings()), dailyCap: 40, maxAppliesPerRun: 20, naukriUncapped: undefined });
+    expect(await getSettings()).toMatchObject({ dailyCap: 500, maxAppliesPerRun: 500, naukriUncapped: true });
+    await saveSettings({ dailyCap: 30 });
+    expect((await getSettings()).dailyCap).toBe(30);
+  });
+
+  it('a fresh install starts with 500 a day for Naukri, LinkedIn keeps its own small limits', async () => {
+    const settings = await getSettings();
+    expect(settings.dailyCap).toBe(500);
+    expect(settings.linkedin.dailyCap).toBe(25);
+  });
+});

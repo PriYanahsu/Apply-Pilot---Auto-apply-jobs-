@@ -16,7 +16,7 @@ const BLOCK_SELECTOR = LI_SEL.fieldBlock.join(', ');
 const PLACEHOLDER_OPTION = /^(select an option|select|choose|--)$/i;
 const SKIPPED_INPUT_TYPES = ['hidden', 'file', 'submit', 'button', 'image', 'reset'];
 
-function labelForControl(control: HTMLElement, dialog: HTMLElement): string {
+export function labelForControl(control: HTMLElement, dialog: HTMLElement): string {
   const byFor = control.id ? Array.from(dialog.querySelectorAll('label')).find((label) => label.htmlFor === control.id) : undefined;
   if (byFor && visibleText(byFor)) return visibleText(byFor);
   const ariaLabel = control.getAttribute('aria-label');

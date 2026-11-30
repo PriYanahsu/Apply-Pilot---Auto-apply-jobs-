@@ -93,6 +93,8 @@ export interface Settings {
   factOverrides: Facts; // ONLY corrections you typed; everything else comes from profile.autoFacts
   naukriQuotaHitDate?: string; // 'YYYY-MM-DD' when Naukri said "your apply quota for the day has been exhausted"
   naukriLimitHitDate?: string; // no longer read: older versions also set it when Naukri refused 2 applies in a row
+  naukriUncapped?: boolean;    // the one-time raise of the old 50-a-day Naukri limit has been done
+  naukriPausedUntil?: string;  // ISO time: Naukri refused applications in a row, so applying waits until then (searching goes on)
   resumeText?: string;
   resumeFileName?: string;
   resumeFileData?: string; // the resume PDF as a data: URL, uploaded into company-website forms
@@ -239,6 +241,7 @@ export interface Job {
   companyTriedRunId?: number; // company-site step already tried this job in this run (a resumed run skips it)
   companySubmitRunId?: number; // company site: set just before a click that may submit; cleared once the outcome is known
   lastDryRunId?: number;      // dry-run already "applied" this job in this run
+  naukriRefusals?: number;    // times Naukri refused this application (403009...) during a refusal streak; retried once
   autoRetryDate?: string;     // 'YYYY-MM-DD' a needs_review job was automatically retried
   companyHost?: string;       // host of the company application page (e.g. acme.wd5.myworkdayjobs.com)
   atsName?: string;           // which adapter filled it ('workday', 'generic', ...)

@@ -14,7 +14,7 @@ const geminiCalls: { promptName: string; user: string }[] = [];
 let p4Reply: (keys: { key: string; label: string }[]) => { key: string; answer: string[]; confidence: number; basis: string }[] = () => [];
 let p3Reply = { answer: [] as string[], confidence: 0, basis: 'not found' };
 
-vi.mock('../src/shared/sleep', () => ({ sleep: () => Promise.resolve(), randomDelay: () => Promise.resolve(0), randomBetween: (min: number) => min }));
+vi.mock('../src/shared/sleep', () => ({ freshTimeout: (callback: () => void, ms: number) => setTimeout(callback, ms), sleep: () => Promise.resolve(), randomDelay: () => Promise.resolve(0), randomBetween: (min: number) => min }));
 vi.mock('../src/naukri/domHelpers', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../src/naukri/domHelpers')>()),
   humanClick: async (element: HTMLElement) => element.click(),
