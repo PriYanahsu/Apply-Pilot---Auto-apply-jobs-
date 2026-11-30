@@ -18,6 +18,7 @@ import { cleanText, deepQueryAll, isVisible } from './dom';
 import { ariaChoiceText, FIELD_KEY_ATTR, findPrimaryControl, formRoot, labelFor, readCompanyForm } from './readApplyForm';
 
 const OPTIONS_WAIT_MS = 3_000;
+const OPEN_LIST_WAIT_MS = 1_200; // a fixed list shows at once when opened; a search box (cities) shows none until typed into
 const SETTLE_MS = 700;
 const OPTION_SELECTOR = '[role="option"], [data-automation-id="promptOption"], [role="listbox"] li';
 const PLACEHOLDER_CHOICE = /^(choose|select|select one|select\.\.\.|please select)$/i;
@@ -80,9 +81,9 @@ function visibleOptions(): HTMLElement[] {
   return deepQueryAll<HTMLElement>(document, OPTION_SELECTOR).filter((option) => isVisible(option) && cleanText(option.textContent) !== '');
 }
 
-async function waitForOptions(): Promise<HTMLElement[]> {
+async function waitForOptions(timeoutMs = OPTIONS_WAIT_MS): Promise<HTMLElement[]> {
   try {
-    return await waitForCondition(() => { const options = visibleOptions(); return options.length > 0 ? options : null; }, OPTIONS_WAIT_MS, 'No options appeared');
+    return await waitForCondition(() => { const options = visibleOptions(); return options.length > 0 ? options : null; }, timeoutMs, 'No options appeared');
   } catch (error) {
     console.log('[company] no options appeared', error);
     return [];
@@ -122,9 +123,17 @@ function pickOnly(input: HTMLElement): boolean {
 function pickShown(input: HTMLElement, choice: string): boolean {
   const wanted = choice.toLowerCase();
   if ((input as HTMLInputElement).value?.toLowerCase() === wanted) return true;
-  const box = input.closest('[class*="select" i], [class*="combobox" i], [class*="autocomplete" i], [class*="typeahead" i], [class*="dropdown" i]')
-    ?? input.parentElement?.parentElement ?? input;
-  return cleanText(box.textContent).toLowerCase().includes(wanted);
+  // React Select draws the choice two levels up (input -> input-container -> value-container). Only the nearest 3
+  // wrappers are checked: further up sits the open option list, whose text would look like a pick.
+  // (input.closest() is not used: the input's own class, "select__input", already matches "select".)
+  // A phone-country picker shows only the code after "India +91" is picked.
+  const code = /\+\d{1,4}\s*\)?\s*$/.exec(choice)?.[0].replace(/[\s)]/g, '');
+  let box: HTMLElement | null = input.parentElement;
+  for (let depth = 0; box && depth < 3; box = box.parentElement, depth += 1) {
+    const shown = cleanText(box.textContent).toLowerCase();
+    if (shown.includes(wanted) || (code && shown.replace(/\s/g, '') === code)) return true;
+  }
+  return false;
 }
 
 /**
@@ -133,8 +142,78 @@ function pickShown(input: HTMLElement, choice: string): boolean {
  * After the pick, the box must show the choice. Suggestions that don't match are never clicked (not even a lone
  * "Other" / "No results"): they go back to the caller, which chooses again from them or leaves the question to you.
  */
+/** Opens the box's list and clicks the option that means the answer. null = no list, or the answer is not in it. */
+async function pickFromOpenList(input: HTMLElement, answer: string): Promise<FillResult | null> {
+  await humanClick(input);
+  let options = await waitForOptions(OPEN_LIST_WAIT_MS);
+  if (options.length === 0) {
+    input.focus();
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', code: 'ArrowDown', keyCode: 40, bubbles: true }));
+    options = await waitForOptions(OPEN_LIST_WAIT_MS);
+  }
+  const texts = options.map((option) => cleanText(option.textContent));
+  const match = options.length > 0 ? bestOptionMatch(answer, texts) : null;
+  const option = match === null ? undefined : options[texts.indexOf(match)];
+  if (!option || match === null) {
+    if (options.length > 0) closeDropdown(input);
+    return null;
+  }
+  await humanClick(option);
+  await sleep(SETTLE_MS / 2);
+  if (!pickShown(input, match)) option.click();
+  await sleep(SETTLE_MS / 2);
+  return pickShown(input, match) ? { filled: true, options: [] } : null;
+}
+
+const MAX_TAGS = 6;
+
+/** A box that collects several picks as tags ("Search and add skills"). */
+function isTagInput(input: HTMLElement): boolean {
+  return /\badd (your )?(skills?|tags?)\b|add-skills/i.test(`${input.getAttribute('name') ?? ''} ${(input as HTMLInputElement).placeholder ?? ''}`)
+    || Boolean(input.closest('[class*="tag" i], [class*="skill" i]'));
+}
+
+/** Each skill is typed and its suggestion picked, one after another. Filled when at least one was taken. */
+async function chooseTags(input: HTMLElement, answer: string[]): Promise<FillResult> {
+  const tags = answer.flatMap((text) => text.split(/\s*[,;|]\s*/)).map((text) => text.trim()).filter(Boolean).slice(0, MAX_TAGS);
+  let taken = 0;
+  let options: string[] = [];
+  for (const tag of tags) {
+    if (await addTagWithEnter(input, tag)) { taken += 1; continue; }
+    const result = await chooseTypeahead(input, tag);
+    if (result.filled && chipCount(input) > 0) taken += 1;
+    else options = result.options;
+  }
+  return { filled: taken > 0, options };
+}
+
+/** The chips already in the tag box's list (the box itself sits in the last list item). */
+function chipCount(input: HTMLElement): number {
+  const list = input.closest('ul');
+  return list ? Array.from(list.children).filter((item) => !item.contains(input) && cleanText(item.textContent)).length : 0;
+}
+
+/** Most tag boxes (Zoho Skill Set) turn the typed text into a chip on Enter. True when a new chip appeared. */
+async function addTagWithEnter(input: HTMLElement, tag: string): Promise<boolean> {
+  const before = chipCount(input);
+  await fillText(input, tag);
+  for (const type of ['keydown', 'keypress', 'keyup'] as const) {
+    input.dispatchEvent(new KeyboardEvent(type, { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true }));
+  }
+  await sleep(SETTLE_MS / 2);
+  if (chipCount(input) > before) return true;
+  await fillText(input, ''); // nothing was added: leave no half-typed text behind
+  return false;
+}
+
 async function chooseTypeahead(input: HTMLElement, answer: string): Promise<FillResult> {
   const mustPick = pickOnly(input);
+  // A pick-only box with a short fixed list (React Select "Poor / Fair / Good"): open it and click the choice.
+  // Typing first does not open these lists. Long or searched lists (cities) fall through to typing.
+  if (mustPick) {
+    const picked = await pickFromOpenList(input, answer);
+    if (picked) return picked;
+  }
   await fillText(input, answer);
   let options = await waitForOptions();
   if (options.length === 0 && mustPick) {
@@ -187,6 +266,7 @@ export async function fillCompanyField(key: string, kind: CompanyField['kind'], 
   if (kind === 'consent') return first instanceof HTMLInputElement ? tickConsent(first) : chooseOptions([first], [ariaChoiceText(first)]);
   if (kind === 'select') return chooseSelectOption(first as HTMLSelectElement, value);
   if (kind === 'custom_select') return chooseCustomOption(first, value);
+  if (kind === 'typeahead' && isTagInput(first)) return chooseTags(first, answer);
   if (kind === 'typeahead') return chooseTypeahead(first, value);
   await fillText(first, value);
   blur(first);
@@ -198,7 +278,14 @@ export async function readFieldOptions(key: string): Promise<{ options: string[]
   const trigger = elementsForKey(key)[0];
   if (!trigger) return { options: [] };
   await humanClick(trigger);
-  const options = (await waitForOptions()).map((option) => cleanText(option.textContent));
+  let found = await waitForOptions();
+  if (found.length === 0) {
+    // React Select opens on a key press (or mousedown), not on a plain click.
+    trigger.focus();
+    trigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', code: 'ArrowDown', keyCode: 40, bubbles: true }));
+    found = await waitForOptions();
+  }
+  const options = found.map((option) => cleanText(option.textContent));
   closeDropdown(trigger);
   await sleep(SETTLE_MS / 2);
   return { options: Array.from(new Set(options)) };

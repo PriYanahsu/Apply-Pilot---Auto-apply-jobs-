@@ -5,7 +5,7 @@
  * IF IT BREAKS: changing a table's indexes needs a new db.version(N) block; never edit an old version after release.
  */
 import Dexie, { type Table } from 'dexie';
-import { DEFAULT_SETTINGS } from '../config';
+import { DEFAULT_SETTINGS, HARD_MAX_DAILY_CAP } from '../config';
 import { normalizeSkill } from '../matching/skillSynonyms';
 import type {
   AiCall, CandidateProfile, DebugSnapshot, Facts, Job, LogRow, Platform, ProfileEdits, Run, SavedAnswer, SearchLogEntry, Settings,
@@ -53,7 +53,15 @@ db.version(4).stores({ searchLog: 'key, date' });
 
 /** Settings merged over defaults, so new fields always have a value. */
 export async function getSettings(): Promise<Settings> {
-  const saved = await db.settings.get('main');
+  let saved = await db.settings.get('main');
+  // One-time: Naukri used to be capped at 50 a day by ApplyPilot itself (default 40 / 20 per run). It no longer is:
+  // a saved Naukri limit at or under the old ceiling is raised once to the new one. A number you type later is kept.
+  if (saved && !saved.naukriUncapped) {
+    const raise = (value: number | undefined) => (value === undefined || value <= 50 ? HARD_MAX_DAILY_CAP : value);
+    const changes = { dailyCap: raise(saved.dailyCap), maxAppliesPerRun: raise(saved.maxAppliesPerRun), naukriUncapped: true };
+    await db.settings.update('main', changes);
+    saved = { ...saved, ...changes };
+  }
   return {
     ...DEFAULT_SETTINGS,
     ...saved,

@@ -221,6 +221,44 @@ describe('Zoho Recruit style form (labels in a column, plain-text errors, image 
     expect(page.fields.map((item) => item.label)).toEqual(['First Name', 'Industry', 'Email']);
   });
 
+  it('real Zoho markup: the row label named after the box (crc-label-{name}), the box nested deep in Lyte components', () => {
+    const row = (id: string, label: string) => `<div class="crc-form-row"><label class="crm-from-label" id="crc-label-rec-form_${id}">
+      <span class="crc-label-text"><span>${label}</span><span class="crc-form-mandatory">*</span></span></label>
+      <div class="crc-form-field"><crux-text-component><div class="cxElementValue"><lyte-input><div class="lyteField"><div class="lyteInputBox">
+      <input type="text" name="rec-form_${id}" id="" class="cxBorderBottom"></div></div></lyte-input></div></crux-text-component></div></div>`;
+    document.body.innerHTML = `<form>${row('590244000000063542', 'First Name')}${row('590244000000063568', 'Zip/Postal Code')}<button type="submit">Submit Application</button></form>`;
+    const page = readCompanyForm(document, 'https://cloudlims.zohorecruit.com/jobs/Careers/1');
+    expect(page.fields.map((item) => [item.label, item.required])).toEqual([['First Name', true], ['Zip/Postal Code', true]]);
+  });
+
+  it('real Zoho markup: autocomplete box, Yes/No question, and dropdowns showing "None" / "Month" are empty', () => {
+    const label = (id: string, text: string) => `<label class="crm-from-label" id="crc-label-rec-form_${id}"><span class="crc-label-text"><span>${text}</span><span class="crc-form-mandatory">*</span></span></label>`;
+    document.body.innerHTML = `<form>
+      <div class="crc-form-row">${label('66', 'City')}<div class="crc-form-field"><crux-text-component id="rec-form_66"><lyte-autocomplete>
+        <div class="lyteDummyEventContainer" role="combobox" aria-haspopup="listbox"><lyte-input><input type="text" aria-label="value"></lyte-input></div></lyte-autocomplete></crux-text-component></div></div>
+      <div class="crc-form-row">${label('36', 'Do you have experience with Git?')}<div class="crc-form-field"><rec-multi-radio-component id="rec-form_36">
+        <lyte-radiobutton lt-prop-label="Yes"><label><input type="radio" name="rec-form_36" value="1"><span>Yes</span></label></lyte-radiobutton>
+        <lyte-radiobutton lt-prop-label="No"><label><input type="radio" name="rec-form_36" value="2"><span>No</span></label></lyte-radiobutton></rec-multi-radio-component></div></div>
+      <div class="crc-form-row">${label('40', 'What is your current notice period?')}<div class="crc-form-field"><button aria-haspopup="listbox">None</button></div></div>
+      <div class="crc-form-row">${label('41', 'Work Duration')}<div class="crc-form-field"><button aria-haspopup="listbox">Month</button></div></div>
+      <button type="submit">Submit Application</button></form>`;
+    const page = readCompanyForm(document, 'https://cloudlims.zohorecruit.com/jobs/Careers/1');
+    expect(page.fields.map((item) => [item.kind, item.label, item.value])).toEqual([
+      ['text', 'City', []], ['radio', 'Do you have experience with Git?', []],
+      ['custom_select', 'What is your current notice period?', []], ['custom_select', 'Work Duration', []],
+    ]);
+  });
+
+  it('real Zoho markup: the "Search and add skills" tag box is a question, and its chips are its answers', () => {
+    const form = (chips: string) => `<form><div class="crc-form-row"><label class="crm-from-label" id="crc-label-rec-form_76"><span class="crc-label-text"><span>Skill Set</span><span>*</span></span></label>
+      <div class="crc-form-field"><rec-skills-component id="rec-form_76"><skills-tag><ul>${chips}<li><lyte-input><div><input type="text" id="addSkills" name="-add-skills" placeholder="Search and add skills"></div></lyte-input></li></ul></skills-tag></rec-skills-component></div></div>
+      <button type="submit">Submit Application</button></form>`;
+    document.body.innerHTML = form('');
+    expect(readCompanyForm(document, 'https://x.zohorecruit.com/jobs/Careers/1').fields.map((item) => [item.kind, item.label, item.required, item.value])).toEqual([['typeahead', 'Skill Set', true, []]]);
+    document.body.innerHTML = form('<li>Java ✕</li><li>React ✕</li>');
+    expect(readCompanyForm(document, 'https://x.zohorecruit.com/jobs/Careers/1').fields[0]?.value).toEqual(['Java', 'React']);
+  });
+
   it('sees the plain-text error messages, but not a dropdown placeholder', () => {
     document.body.innerHTML = ZOHO;
     const page = readCompanyForm(document, 'https://cloudlims.zohorecruit.com/jobs/Careers/1');
@@ -236,6 +274,17 @@ describe('Zoho Recruit style form (labels in a column, plain-text errors, image 
     (document.querySelector('input[name="rec-form_9"]') as HTMLInputElement).value = 'x7Kq2';
     page = readCompanyForm(document, 'https://cloudlims.zohorecruit.com/jobs/Careers/1');
     expect(page.captchaSolved).toBe(true);
+  });
+});
+
+describe('React Select after a pick (Greenhouse job-boards)', () => {
+  it('the transparent search box is still the question, and its answer is the choice drawn beside it', () => {
+    document.body.innerHTML = `<form><div class="select__container"><label id="q1-label" for="q1">How would you rate your knowledge of Git?<span>*</span></label>
+      <div class="select-shell"><div class="select__control"><div class="select__value-container"><div class="select__single-value">Good</div>
+      <div class="select__input-container"><input class="select__input" id="q1" role="combobox" aria-labelledby="q1-label" aria-required="true" style="opacity:0" value=""></div></div></div></div></div>
+      <button type="submit">Submit application</button></form>`;
+    const page = readCompanyForm(document, 'https://job-boards.greenhouse.io/gitlab/jobs/1');
+    expect(page.fields.map((item) => [item.kind, item.label, item.value])).toEqual([['typeahead', 'How would you rate your knowledge of Git?', ['Good']]]);
   });
 });
 

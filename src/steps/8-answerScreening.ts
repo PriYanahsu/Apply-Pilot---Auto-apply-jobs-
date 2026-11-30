@@ -75,6 +75,14 @@ export function validateAgainstOptions(answers: string[], options: string[]): st
  * company form (or on the linked form itself) never opens another page.
  */
 export async function resolveAnswer(state: ChatbotState, job: Job, settings: Settings, profile: CandidateProfile, openLinks = false): Promise<ResolvedAnswer> {
+  return (await answerWithoutAi(state, job, settings, profile, openLinks)) ?? answerWithAi(state, job, settings, profile);
+}
+
+/**
+ * Everything before the AI: links elsewhere, your saved answers, manual mode, ID numbers, profile rules.
+ * null = only the AI can answer it (LinkedIn sends all of those on one page to the AI together).
+ */
+export async function answerWithoutAi(state: ChatbotState, job: Job, settings: Settings, profile: CandidateProfile, openLinks = false): Promise<ResolvedAnswer | null> {
   // Checked before saved answers too: "Applied" for last week's form link says nothing about this job's link.
   if (asksForActionElsewhere(state.question)) {
     if (openLinks) return answerAfterLinkedForm(state, job, settings, profile);
@@ -91,14 +99,19 @@ export async function resolveAnswer(state: ChatbotState, job: Job, settings: Set
   // Aadhaar / PAN / passport / bank numbers and passwords are never filled by ApplyPilot, on any site.
   if (isSensitiveIdField({ label: state.question, hints: '' })) return { problem: 'Asks for an ID number, bank detail or password - ApplyPilot never fills these. Answer it yourself.' };
 
+  const facts = getEffectiveFacts(settings, profile, jobPlatform(job));
+  const ruleAnswer = answerFromRules(state.question, state.options, facts, profile, settings.autoAnswerPreferences);
+  if (ruleAnswer) return { answer: [ruleAnswer], source: 'rules' };
+  return null;
+}
+
+/** The per-question AI answer (P3), with one full re-check when the excerpt was not enough. */
+async function answerWithAi(state: ChatbotState, job: Job, settings: Settings, profile: CandidateProfile): Promise<ResolvedAnswer> {
   const platform = jobPlatform(job);
   const facts = getEffectiveFacts(settings, profile, platform);
   const profileText = platform === 'linkedin' ? profile.linkedin?.profileText ?? profile.naukriProfileText : profile.naukriProfileText;
   // The other site's profile, used when re-checking a "not found" answer (e.g. date of birth only on Naukri).
   const otherProfileText = platform === 'linkedin' ? profile.naukriProfileText : profile.linkedin?.profileText;
-  const ruleAnswer = answerFromRules(state.question, state.options, facts, profile, settings.autoAnswerPreferences);
-  if (ruleAnswer) return { answer: [ruleAnswer], source: 'rules' };
-
   const ask = (question: string, fullDetail = false) => askGemini(screeningAnswerPrompt({
     facts, profile, jobTitle: job.title, company: job.company,
     question, inputType: state.inputType, options: state.options,

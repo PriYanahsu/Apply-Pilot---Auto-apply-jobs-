@@ -3,7 +3,7 @@
  * WHAT: Screening answers from memory and rules - and refusing to guess (acceptance #5).
  */
 import { describe, expect, it } from 'vitest';
-import { answerFromRules, findSavedAnswer, normalizeQuestion } from '../src/matching/answerRules';
+import { answerFromRules, bestOptionMatch, findSavedAnswer, normalizeQuestion } from '../src/matching/answerRules';
 import type { CandidateProfile, Facts, SavedAnswer } from '../src/db/types';
 
 const facts: Facts = {
@@ -126,5 +126,12 @@ describe('bestOptionMatch (AI answer -> the option it means)', () => {
     expect(bestOptionMatch('No, I am not', ['Yes', 'No'])).toBe('No');
     expect(bestOptionMatch('IT Services', ['BPM', 'IT Services', 'Technology'])).toBe('IT Services');
     expect(bestOptionMatch('Marketing', ['BPM', 'IT Services'])).toBeNull();
+  });
+});
+
+describe('bestOptionMatch with country pickers', () => {
+  it('"India" picks "India +91", not "British Indian Ocean Territory +246"', () => {
+    expect(bestOptionMatch('India', ['British Indian Ocean Territory +246', 'India +91'])).toBe('India +91');
+    expect(bestOptionMatch('India', ['🇮🇳 India (+91)', '🇮🇴 British Indian Ocean Territory (+246)'])).toBe('🇮🇳 India (+91)');
   });
 });

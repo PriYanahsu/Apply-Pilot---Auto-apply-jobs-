@@ -8,7 +8,7 @@ import { cleanText, fillText, humanClick, isVisible, makeError, waitForCondition
 import type { EasyApplyField, EasyApplyForm } from '../shared/messages';
 import { sleep } from '../shared/sleep';
 import { findEasyApplyDialog, liButtonByText, liQuery, visibleText } from './dom';
-import { FIELD_KEY_ATTR, readEasyApplyForm } from './easyApplyForm';
+import { FIELD_KEY_ATTR, labelForControl, readEasyApplyForm } from './easyApplyForm';
 import { LI_PRIMARY_BUTTONS, LI_TEXT, type LinkedInPrimaryAction } from './selectors';
 
 const DIALOG_OPEN_TIMEOUT_MS = 12_000;
@@ -24,11 +24,19 @@ export async function clickExternalApply(): Promise<{ clicked: boolean }> {
   return { clicked: true };
 }
 
+const FIRST_CLICK_WAIT_MS = 6_000;
+
 export async function openEasyApply(): Promise<EasyApplyForm> {
   const button = liQuery(document, 'easyApplyButton');
   if (!button) throw makeError('SELECTOR_MISSING', 'Easy Apply button not found', 'easyApplyButton');
   await humanClick(button);
-  await waitForCondition(() => findEasyApplyDialog(), DIALOG_OPEN_TIMEOUT_MS, 'Easy Apply form did not open');
+  try {
+    await waitForCondition(() => findEasyApplyDialog(), FIRST_CLICK_WAIT_MS, 'Easy Apply form did not open');
+  } catch {
+    // The first job after a page load: LinkedIn sometimes ignores a click made before its script is ready. Once more.
+    await humanClick(liQuery(document, 'easyApplyButton') ?? button);
+    await waitForCondition(() => findEasyApplyDialog(), DIALOG_OPEN_TIMEOUT_MS, 'Easy Apply form did not open');
+  }
   await sleep(SETTLE_MS);
   return readEasyApplyForm();
 }
@@ -47,8 +55,12 @@ function optionLabel(input: HTMLInputElement): HTMLElement {
 }
 
 async function chooseOptions(inputs: HTMLInputElement[], wanted: string[]): Promise<void> {
+  const dialog = findEasyApplyDialog() ?? document.body;
+  // The same name the reader gave each option (label for / aria-label / aria-labelledby), so a choice the reader
+  // listed is always found here too ("I currently work here" named by aria-labelledby was "not found").
+  const nameOf = (candidate: HTMLInputElement) => labelForControl(candidate, dialog) || visibleText(optionLabel(candidate)) || candidate.value;
   for (const answer of wanted) {
-    const input = inputs.find((candidate) => same(visibleText(optionLabel(candidate)) || candidate.value, answer));
+    const input = inputs.find((candidate) => same(nameOf(candidate), answer)) ?? inputs.find((candidate) => same(visibleText(optionLabel(candidate)) || candidate.value, answer));
     if (!input) throw makeError('SELECTOR_MISSING', `Option "${answer}" not found in the Easy Apply form`, 'fieldBlock');
     if (!input.checked) await humanClick(optionLabel(input));
   }

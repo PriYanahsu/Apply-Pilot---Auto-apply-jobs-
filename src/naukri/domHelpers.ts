@@ -6,7 +6,7 @@
  */
 import { CAPTCHA_TEXTS, SEL, type SelectorKey } from './selectors';
 import { HUMAN_CLICK_DELAY_MS, HUMAN_TYPE_DELAY_MS } from '../config';
-import { randomDelay } from '../shared/sleep';
+import { freshTimeout, randomDelay } from '../shared/sleep';
 import { makeError } from '../shared/errors';
 
 export { makeError };
@@ -69,20 +69,41 @@ export function waitFor(key: SelectorKey, timeoutMs: number, root: ParentNode = 
   return waitForCondition(() => queryOptional(root, key), timeoutMs, `Timed out waiting for "${key}"`);
 }
 
-/** Generic MutationObserver wait: resolves with the first truthy value of `check()`. */
+// A check runs at most this often while the page keeps changing.
+const CHECK_INTERVAL_MS = 200;
+
+/**
+ * Generic MutationObserver wait: resolves with the first truthy value of `check()`.
+ * The check never runs inside the observer callback: a check that itself touches the DOM (the company form reader
+ * re-tags every field) would trigger the observer again and loop forever, freezing the page so even the timeout
+ * never fired (seen live on an iCIMS page: 28 min at 73% CPU). Checks are batched on a timer instead.
+ */
 export function waitForCondition<T>(check: () => T | null | undefined | false, timeoutMs: number, timeoutMessage: string): Promise<T> {
   return new Promise((resolve, reject) => {
     const first = check();
     if (first) return resolve(first);
-    const observer = new MutationObserver(() => {
-      const value = check();
-      if (!value) return;
+    let scheduled = false;
+    let done = false;
+    const finish = () => {
+      done = true;
       observer.disconnect();
       clearTimeout(timer);
+    };
+    const runCheck = () => {
+      scheduled = false;
+      if (done) return;
+      const value = check();
+      if (!value) return;
+      finish();
       resolve(value);
+    };
+    const observer = new MutationObserver(() => {
+      if (scheduled || done) return;
+      scheduled = true;
+      freshTimeout(runCheck, CHECK_INTERVAL_MS);
     });
     const timer = setTimeout(() => {
-      observer.disconnect();
+      finish();
       reject(makeError('TIMEOUT', timeoutMessage));
     }, timeoutMs);
     observer.observe(document.documentElement, { childList: true, subtree: true, characterData: true, attributes: true });

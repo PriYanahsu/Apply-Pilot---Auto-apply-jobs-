@@ -20,8 +20,9 @@ export const ALLOWED_EXTERNAL_EXTENSION_IDS = ['iekojnopppjmofbmibgmdklpecpeecfo
 export const GEMINI_BASE_URL = 'https://generativelanguage.googleapis.com/v1beta/models';
 export const GEMINI_TEMPERATURE = 0.2;
 export const GEMINI_TIMEOUT_MS = 30_000;            // small prompts (one screening answer)
-export const GEMINI_LONG_TIMEOUT_MS = 90_000;       // big prompts (a batch of job descriptions, a whole form page):
-                                                    // "flash" models think for 40-70 s on these; 30 s cut them off (HTTP 0)
+export const GEMINI_LONG_TIMEOUT_MS = 60_000;       // big prompts (a batch of job descriptions, a whole form page):
+                                                    // "flash" models think for 40-70 s on these; 30 s cut them off (HTTP 0).
+                                                    // Live runs (Nov 2026) saw flash-lite hang a full 90 s, so 60 s hands over sooner.
 // Fallback order: when a model hits its rate limit (or is down) the next one is used (ai/gemini.ts).
 // Highest free daily quota first (500/day), then the smarter 20/day models, then Gemma (14,400/day).
 // Check your limits at aistudio.google.com -> Rate limits; edit the list in the Setup tab.
@@ -52,9 +53,13 @@ export const RESUME_CHARS_FOR_ANSWERS = 6_000;
 // like date of birth sit at the bottom of the profile page, past the normal excerpt).
 export const PROFILE_CHARS_FOR_RECHECK = 20_000;
 
-export const HARD_MAX_DAILY_CAP = 50;
+// Naukri: ApplyPilot sets no real ceiling of its own - it applies until NAUKRI says stop ("apply quota for the day has
+// been exhausted" -> stops for today; refusals in a row -> pauses). Naukri's FAQ mentions 50 a day, but the user applies
+// to more than that in practice. 500 only bounds the "per day" input. (LinkedIn's own limits are separate, below.)
+export const HARD_MAX_DAILY_CAP = 500;
 export const MAX_NEW_JOBS_PER_RUN_LIMIT = 200; // the "jobs to find per run" input can't go above this
-export const MAX_PAGES_PER_SEARCH = 25;        // safety stop per keyword + location (25 pages x 20 = 500 results)
+export const MAX_PAGES_PER_SEARCH = 8;         // per keyword + location per day (8 x 20 = 160 results). Deeper pages were
+                                                // unrelated (page 15 of "React Developer": housekeeping, telesales - live, 30 Nov 2026)
 export const PROFILE_MAX_AGE_HOURS = 24; // runs re-read resume + Naukri profile when older than this
 // Naukri's own freshness filter only offers these values; we ask for the next one up and then
 // enforce YOUR exact limit ourselves (freshness gates #1 and #2).
@@ -62,14 +67,21 @@ export const NAUKRI_JOB_AGE_FILTER_DAYS = [1, 3, 7, 15, 30];
 export const MIN_RESUME_TEXT_CHARS = 300;
 export const CONTENT_COMMAND_TIMEOUT_MS = 20_000;
 export const PAGE_LOAD_TIMEOUT_MS = 30_000;
+export const NON_NAUKRI_LOAD_WAIT_MS = 8_000; // LinkedIn / company sites: go on after this even if the page is still "loading"
 // ---- Pacing: short, human-like pauses. We only wait after a REAL application (see 8-applyQueuedJobs.ts). ----
 export const PAGE_SETTLE_DELAY_MS = { min: 2_000, max: 4_000 };       // after every page load (lets Naukri render)
 export const DELAY_BETWEEN_PAGES_MS = { min: 3_000, max: 6_000 };      // between search-result pages
 export const DELAY_BETWEEN_JOB_PAGES_MS = { min: 2_000, max: 4_000 };  // between job pages while reading JDs / re-checking
-// No pause after applying (the user's choice): opening the next job page already takes a few seconds.
-// If Naukri ever starts limiting you, set e.g. { min: 8_000, max: 15_000 } and a long break every 10.
+// No pause after applying (the user's choice). Naukri's own FAQ (naukri.com/faq/job-seeker-apply, read 30 Nov 2026):
+// "a maximum of 50 jobs in a day and apart from this, there is no limit" - a COUNT limit, not a speed limit.
 export const DELAY_BETWEEN_APPLIES_MS = { min: 0, max: 0 };
 export const LONG_BREAK_EVERY_N_APPLIES = 0;                           // 0 = no long breaks
+// Two refusals in a row (code 403009...) = Naukri is not taking applications from this account right now (e.g. the
+// 50-a-day quota, which some report as a rolling 24 h window): stop applying, the refused jobs stay queued for later.
+export const NAUKRI_REFUSAL_STREAK_STOP = 2;
+export const NAUKRI_MAX_REFUSAL_RETRIES = 1;
+// After a refusal streak Naukri kept refusing for at least 15 min (live, 30 Nov 2026): applying pauses this long.
+export const NAUKRI_REFUSAL_PAUSE_MS = 3 * 60 * 60_000;
 export const LONG_BREAK_MS = { min: 30_000, max: 60_000 };
 export const CONFIRM_APPLY_WAIT_MS = 4_000;
 export const CONFIRMATION_PAGE_WAIT_MS = 15_000; // how long to wait for Naukri's own "application saved" page                            // after applying, before reloading to confirm
@@ -121,6 +133,7 @@ export const LINKEDIN_FORM_TIMEOUT_MS = 15_000;
 
 // Company sites run after in-platform applies. Same human pause as a Naukri apply.
 export const COMPANY_DELAY_BETWEEN_APPLIES_MS = { min: 8_000, max: 15_000 };
+export const COMPANY_DELAY_BETWEEN_FIELDS_MS = { min: 150, max: 400 }; // company forms have no per-field rate limit; a short pause lets React re-render
 export const COMPANY_MAX_FORM_PAGES = 12;          // Workday / Oracle flows have 6-8 pages
 export const COMPANY_MAX_APPLY_CLICKS = 3;         // job page -> "Apply" -> "Apply manually" -> form
 export const COMPANY_FORM_TIMEOUT_MS = 12_000;
@@ -144,8 +157,9 @@ export const DEFAULT_SETTINGS: Settings = {
   pagesPerSearch: 2,
   maxNewJobsPerRun: 100,
   minScore: 60,
-  maxAppliesPerRun: 20,
-  dailyCap: 40,
+  // Naukri: no limit of ApplyPilot's own - apply to every match; only Naukri itself can stop it (see HARD_MAX_DAILY_CAP).
+  maxAppliesPerRun: HARD_MAX_DAILY_CAP,
+  dailyCap: HARD_MAX_DAILY_CAP,
   excludeCompanies: [],
   excludeTitleWords: [],
   autoRunDailyAt: '',

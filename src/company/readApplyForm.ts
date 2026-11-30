@@ -15,9 +15,14 @@ import { CLICKABLE, cleanText, controlText, deepQueryAll, firstVisible, isVisibl
 
 export const FIELD_KEY_ATTR = 'data-ap-key';
 
+// What a custom dropdown shows while nothing is chosen (Zoho: "None", date parts "Month" / "Year"). Only for the
+// CURRENT value: a real choice named "None" stays in the options list.
+const EMPTY_DROPDOWN_TEXT = /^(none|month|year|day|mm|yyyy|dd)$/i;
 const PLACEHOLDER_OPTION = /^(select( an option| one| \.\.\.)?|choose( one| an option)?|-+.*-+|--|please select.*|select\.\.\.|none selected)$/i;
 const SKIPPED_INPUT_TYPES = ['hidden', 'submit', 'button', 'image', 'reset', 'password', 'search'];
 // Site search boxes, newsletter sign-ups and captcha internals are not questions.
+// "Search and add skills" (Zoho's Skill Set) is a question, not a site search box.
+const TAG_INPUT = /\badd (your )?(skills?|tags?)\b|add-skills/i;
 const IGNORED_CONTROL = /\b(search|keyword|newsletter|subscribe|captcha|recaptcha|g-recaptcha-response|cookie)\b/i;
 export const CONSENT_LABEL = /\b(i (agree|accept|consent|acknowledge|confirm|certify|understand)|privacy (policy|notice)|terms (of|and)|data (protection|processing)|gdpr)\b/i;
 // Google Forms (and other ARIA forms) draw choices as <div role="radio|checkbox"> and a dropdown as
@@ -87,6 +92,9 @@ function ownLabelText(label: Element, control: Element): string {
   return cleanText(parts.join(' '));
 }
 
+// Widget libraries label every box the same ("value", "input"): that names nothing, so look further.
+const GENERIC_ARIA_LABEL = /^(value|input|text|textbox|search|field|edit|enter text)$/i;
+
 export function labelFor(control: HTMLElement): string {
   const root = rootNodeOf(control);
   if (control.id) {
@@ -99,7 +107,9 @@ export function labelFor(control: HTMLElement): string {
     if (text) return text;
   }
   const aria = control.getAttribute('aria-label');
-  if (aria) return cleanText(aria);
+  if (aria && !GENERIC_ARIA_LABEL.test(aria.trim())) return cleanText(aria);
+  const named = labelByName(control, root);
+  if (named) return named;
   const wrapping = control.closest('label');
   const wrappingText = wrapping ? ownLabelText(wrapping, control) : '';
   if (wrappingText) return wrappingText;
@@ -108,6 +118,25 @@ export function labelFor(control: HTMLElement): string {
   const before = textBefore(control);
   if (before) return before;
   return cleanText((control as HTMLInputElement).placeholder) || cleanText(control.getAttribute('title')) || cleanText(control.getAttribute('name'));
+}
+
+/**
+ * Zoho Recruit (Lyte / Crux components): the row's <label id="crc-label-{name}"> names the box without "for", and a
+ * component wrapper carries the question in cx-prop-label / lt-prop-label.
+ */
+function labelByName(control: HTMLElement, root: Document | ShadowRoot, componentLabel = true): string {
+  // The box's own name / id, then the ids of its nearest wrappers (Zoho puts the id on the component around the box).
+  const names = [control.getAttribute('name'), control.id];
+  for (let node = control.parentElement, depth = 0; node && depth < 12; node = node.parentElement, depth += 1) names.push(node.id);
+  for (const name of names.filter(Boolean) as string[]) {
+    const quoted = name.replace(/["\\]/g, '\\$&');
+    const byId = root.querySelector(`[id="crc-label-${quoted}"], [id="${quoted}-label"], [id="${quoted}_label"], [id="label-${quoted}"]`);
+    const text = cleanText(byId?.textContent); // keeps the trailing * (required); cleanLabel() strips it
+    if (text) return text;
+  }
+  if (!componentLabel) return ''; // a radio's own component label is the option ("Yes"), never the question
+  const component = control.closest('[cx-prop-label], [lt-prop-label]');
+  return cleanText(component?.getAttribute('cx-prop-label') || component?.getAttribute('lt-prop-label'));
 }
 
 /**
@@ -209,7 +238,7 @@ function hintsFor(control: HTMLElement): string {
 function isIgnored(control: HTMLElement): boolean {
   if (control.closest('[role="search"], nav, header [role="search"]')) return true;
   const describe = `${control.getAttribute('name') ?? ''} ${control.id} ${(control as HTMLInputElement).placeholder ?? ''} ${control.getAttribute('aria-label') ?? ''}`;
-  return IGNORED_CONTROL.test(describe);
+  return IGNORED_CONTROL.test(describe) && !TAG_INPUT.test(describe);
 }
 
 /** A radio / checkbox hidden behind a styled label still counts when its label is on screen. */
@@ -236,7 +265,7 @@ function readGroup(group: HTMLInputElement[], key: string): CompanyField {
   const options = group.map(optionText).filter(Boolean);
   const legend = first.closest('fieldset')?.querySelector('legend');
   const groupLabelledBy = first.closest('[role="radiogroup"], [role="group"]')?.getAttribute('aria-labelledby');
-  const question = cleanText(legend?.textContent) || (groupLabelledBy ? textById(first, groupLabelledBy) : '') || wrapperLabel(first) || labelFor(first);
+  const question = cleanText(legend?.textContent) || (groupLabelledBy ? textById(first, groupLabelledBy) : '') || labelByName(first, rootNodeOf(first), false) || wrapperLabel(first) || labelFor(first);
   const singleConsent = group.length === 1 && first.type === 'checkbox' && CONSENT_LABEL.test(`${question} ${options[0] ?? ''}`);
   const kind = singleConsent ? 'consent' : first.type === 'radio' ? 'radio' : 'checkbox';
   const label = singleConsent ? (options[0] || question) : question;
@@ -306,22 +335,52 @@ function readSingle(control: HTMLElement, key: string): CompanyField {
     }
     // A button or div acting as a dropdown: its text is the current choice ("Select One" = empty).
     const text = cleanText(control.textContent);
-    const value = text && !PLACEHOLDER_OPTION.test(text) && cleanLabel(label).toLowerCase() !== text.toLowerCase() ? [text] : [];
+    const value = text && !PLACEHOLDER_OPTION.test(text) && !EMPTY_DROPDOWN_TEXT.test(text) && cleanLabel(label).toLowerCase() !== text.toLowerCase() ? [text] : [];
     return { ...common, kind: 'custom_select', options: optionsFromListbox(control), value };
   }
   const input = control as HTMLInputElement;
-  const value = input.value?.trim() ? [input.value.trim()] : [];
+  const value = input.value?.trim() ? [input.value.trim()] : shownChoices(control).length > 0 ? shownChoices(control) : tagsBeside(control);
   if (control instanceof HTMLTextAreaElement) return { ...common, kind: 'textarea', options: [], value };
-  const isTypeahead = control.getAttribute('role') === 'combobox' || control.hasAttribute('aria-autocomplete') || control.getAttribute('data-uxi-widget-type') === 'selectinput';
+  const isTypeahead = control.getAttribute('role') === 'combobox' || control.hasAttribute('aria-autocomplete') || control.getAttribute('data-uxi-widget-type') === 'selectinput' || TAG_INPUT.test(`${control.getAttribute('name') ?? ''} ${input.placeholder ?? ''}`);
   const typeKinds: Record<string, CompanyField['kind']> = { email: 'email', tel: 'tel', url: 'url', number: 'number', date: 'date', 'datetime-local': 'date', month: 'month' };
   const kind = typeKinds[input.type] ?? (isTypeahead ? 'typeahead' : 'text');
   return { ...common, kind, options: optionsFromListbox(control), value };
 }
 
+const SHOWN_CHOICE = '[class*="single-value" i], [class*="singleValue"], [class*="multi-value__label" i], [class*="multiValue"] > :first-child';
+
+/** A React Select search box is empty after a pick: the choice is drawn beside it (input -> container -> value container). */
+function shownChoices(control: HTMLElement): string[] {
+  if (control.getAttribute('role') !== 'combobox') return [];
+  let box = control.parentElement;
+  for (let depth = 0; box && depth < 3; box = box.parentElement, depth += 1) {
+    const shown = Array.from(box.querySelectorAll(SHOWN_CHOICE)).map((element) => cleanText(element.textContent)).filter(Boolean);
+    if (shown.length > 0) return shown;
+  }
+  return [];
+}
+
+/** React Select makes its search box transparent once a choice is picked: the box counts as shown when its control does. */
+function comboboxShown(control: HTMLElement): boolean {
+  if (control.getAttribute('role') !== 'combobox') return false;
+  const wrapper = control.parentElement?.parentElement;
+  return Boolean(wrapper && isVisible(wrapper));
+}
+
+/** A tag box's answers are the chips next to it in its list (Zoho Skill Set: <ul><li>Java ✕</li>...<li><input></li></ul>). */
+function tagsBeside(control: HTMLElement): string[] {
+  if (!TAG_INPUT.test(`${control.getAttribute('name') ?? ''} ${(control as HTMLInputElement).placeholder ?? ''}`)) return [];
+  const list = control.closest('ul');
+  if (!list) return [];
+  return Array.from(list.children).filter((item) => !item.contains(control)).map((item) => cleanText(item.textContent).replace(/\s*[✕×x]$/, '')).filter(Boolean);
+}
+
 /** Inputs inside a custom dropdown (its search box) belong to that dropdown, not a question of their own. */
 function insideOtherControl(control: HTMLElement): boolean {
   const owner = control.parentElement?.closest('[role="combobox"]:not(input), button[aria-haspopup="listbox"]');
-  return Boolean(owner && owner !== control);
+  if (!owner || owner === control) return false;
+  // An autocomplete wrapper (Zoho's Zip / City / State) is skipped itself because it holds a box: that box is the question.
+  return !(owner.getAttribute('role') === 'combobox' && control instanceof HTMLInputElement && owner.querySelector('input') === control);
 }
 
 function readFields(root: HTMLElement): CompanyField[] {
@@ -358,7 +417,7 @@ function readFields(root: HTMLElement): CompanyField[] {
       fields.push(readGroup(group.filter(choiceVisible), `f${fields.length}`));
       continue;
     }
-    if (!isVisible(control) && input.type !== 'file') continue;
+    if (!isVisible(control) && input.type !== 'file' && !comboboxShown(control)) continue;
     fields.push(readSingle(control, `f${fields.length}`));
   }
   return fields;
@@ -376,7 +435,7 @@ function readAddButtons(root: ParentNode, fields: CompanyField[]): CompanyForm['
     if (!kind || added.some((item) => item.kind === kind)) continue;
     const key = `a${added.length}`;
     button.setAttribute(FIELD_KEY_ATTR, key);
-    const blockField = kind === 'experience' ? /^(job )?title$|job title|position title|^role$/i : /school|university|institution|college/i;
+    const blockField = kind === 'experience' ? /^(job )?title$|job title|position title|^role$|occupation|designation/i : /school|university|institution|college/i;
     const blocks = fields.filter((field) => blockField.test(field.label)).length;
     added.push({ key, kind, blocks });
   }

@@ -65,6 +65,7 @@ async function walkThroughForm(runId: number, job: Job, settings: Settings, prof
   const qa: QaItem[] = [];
   let form: EasyApplyForm = await sendToContent({ type: 'LI_OPEN_EASY_APPLY' }, easyApplyFormSchema, context(job));
   let retriedErrors = false;
+  let samePage = 0;
   for (let page = 1; page <= LINKEDIN_MAX_FORM_PAGES; page += 1) {
     if (form.limitReached) {
       // Re-read: a Test/Live or limit change made in the side panel during this job must not be undone.
@@ -99,7 +100,16 @@ async function walkThroughForm(runId: number, job: Job, settings: Settings, prof
       if (form.open) form = await sendToContent({ type: 'LI_WAIT_FORM_CHANGE', previousSignature: form.signature, timeoutMs: LINKEDIN_FORM_TIMEOUT_MS }, easyApplyFormSchema, context(job));
       return finishApplied(job, qa, form);
     }
-    if (form.signature !== previous) retriedErrors = false; // a new page gets its own retry
+    if (form.signature !== previous) { retriedErrors = false; samePage = 0; } // a new page gets its own retry
+    // Next did nothing and LinkedIn shows no message (an answer it silently refused, or a question we could not read):
+    // twice in a row = stop and name what is still empty, instead of clicking Next until the 12-page limit.
+    if (form.open && !form.done && form.errors.length === 0 && form.signature === previous && click.action !== 'submit') {
+      samePage += 1;
+      if (samePage >= 2) {
+        const empty = form.fields.filter((field) => field.required && field.kind !== 'resume' && field.value.length === 0).map((field) => field.label);
+        return stopForReview(job, qa, { question: empty[0] ?? `Easy Apply page ${form.progress || page}`, inputType: 'text', options: [], reason: `LinkedIn stays on this page after Next${empty.length ? ` - still empty: ${empty.join('; ')}` : ' and shows no message'}` });
+      }
+    }
     if (form.open && !form.done && form.errors.length > 0 && form.signature === previous) {
       // LinkedIn rejected an answer: one more try with its error message, then give up on this job.
       if (retriedErrors) return stopForReview(job, qa, { question: form.fields.find((field) => field.error)?.label ?? 'Form error', inputType: 'text', options: [], reason: `LinkedIn did not accept: ${form.errors.join('; ')}` });

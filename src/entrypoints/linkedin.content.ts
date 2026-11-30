@@ -6,6 +6,7 @@
  * IF IT BREAKS: open the worker tab's DevTools console - every command is logged with a [li-content] prefix.
  */
 import { defineContentScript } from 'wxt/utils/define-content-script';
+import { LINKEDIN_RESULTS_PER_PAGE } from '../config';
 const LINKEDIN_SNAPSHOT_MAX_CHARS = 400_000;
 import { liQueryAll, visibleText } from '../linkedin/dom';
 import {
@@ -18,9 +19,10 @@ import { LI_TEXT } from '../linkedin/selectors';
 import type { CodedError } from '../naukri/domHelpers';
 import { waitForCondition } from '../naukri/domHelpers';
 import type { CommandResult, LinkedInCommand } from '../shared/messages';
+import { sleep } from '../shared/sleep';
 
 const SEARCH_PAGE_WAIT_MS = 15_000;
-const CARD_RENDER_PAUSE_MS = 250;
+const CARD_RENDER_PAUSE_MS = 1_500; // one wait after scrolling every card into view
 
 export default defineContentScript({
   matches: ['https://www.linkedin.com/*'],
@@ -68,6 +70,7 @@ async function handleCommand(command: LinkedInCommand | { type: 'PING' }): Promi
 
 /** Search results render after the page "loads": wait for cards (or a no-results message). */
 async function readSearchPageWhenReady() {
+  let ready = true;
   try {
     await waitForCondition(() => {
       try {
@@ -78,15 +81,51 @@ async function readSearchPageWhenReady() {
       }
     }, SEARCH_PAGE_WAIT_MS, 'LinkedIn search results did not load');
   } catch (error) {
-    console.log('[li-content] reading search page anyway', error);
+    ready = false;
+    console.log('[li-content] search results not drawn in time', error);
   }
-  // LinkedIn only fills a card when it is on screen ("occludable"): bring each one into view, like scrolling the list.
-  for (const card of liQueryAll(document, 'searchCard')) {
-    card.scrollIntoView({ block: 'center' });
-    await new Promise((resolve) => setTimeout(resolve, CARD_RENDER_PAUSE_MS));
+  // LinkedIn only fills a card when it is on screen ("occludable"): bring each one into view in ONE pass, then wait
+  // once. (A pause per card chained 25 timers; Chrome slows chained timers in a background tab to about one per
+  // minute, so the read ran past the 45 s limit - seen live on most LinkedIn search pages.)
+  for (const card of liQueryAll(document, 'searchCard')) card.scrollIntoView({ block: 'center' });
+  await sleep(CARD_RENDER_PAUSE_MS);
+  let cards: ReturnType<typeof readLinkedInSearchPage> = [];
+  try {
+    cards = readLinkedInSearchPage();
+  } catch (error) {
+    console.log('[li-content] search page unreadable, using the plain results', error);
   }
-  await new Promise((resolve) => setTimeout(resolve, 800));
-  return { cards: readLinkedInSearchPage() };
+  // A background tab is not drawn, so its cards can stay empty: read the same search as plain HTML instead.
+  const drawn = cards.filter((card) => card.title).length;
+  if (!ready || cards.length === 0 || drawn < cards.length / 2) {
+    const plain = await readPlainSearchResults().catch((error) => { console.log('[li-content] plain results failed', error); return []; });
+    if (plain.length > drawn) cards = plain;
+  }
+  return { cards };
+}
+
+const PLAIN_RESULTS_PER_REQUEST = 10;
+const PLAIN_REQUESTS = 3; // 3 x 10 covers one 25-card page
+
+/**
+ * The same search (same keywords, filters and offset) from LinkedIn's server-rendered results: finished cards that need
+ * no drawing and no timers. Used when the open page could not draw its cards.
+ */
+async function readPlainSearchResults() {
+  const params = new URLSearchParams(location.search);
+  const start = Number(params.get('start') ?? '0');
+  const cards: ReturnType<typeof readLinkedInSearchPage> = [];
+  for (let request = 0; request < PLAIN_REQUESTS; request += 1) {
+    params.set('start', String(start + request * PLAIN_RESULTS_PER_REQUEST));
+    const response = await fetch(`/jobs-guest/jobs/api/seeMoreJobPostings/search?${params.toString()}`, { credentials: 'include' });
+    if (!response.ok) break;
+    const html = await response.text();
+    if (!html.trim()) break;
+    const page = readLinkedInSearchPage(new DOMParser().parseFromString(html, 'text/html'));
+    if (page.length === 0) break;
+    for (const card of page) if (!cards.some((known) => known.jobId === card.jobId)) cards.push(card);
+  }
+  return cards.slice(0, LINKEDIN_RESULTS_PER_PAGE);
 }
 
 const PROFILE_SCROLL_STEPS = 8;
@@ -100,7 +139,7 @@ async function readOwnProfilePage() {
   }
   for (let step = 1; step <= PROFILE_SCROLL_STEPS; step += 1) {
     window.scrollTo(0, (document.body.scrollHeight * step) / PROFILE_SCROLL_STEPS);
-    await new Promise((resolve) => setTimeout(resolve, 700));
+    await sleep(700);
   }
   const main = (document.querySelector('main') ?? document.body).cloneNode(true) as HTMLElement;
   main.querySelectorAll('nav, aside, footer, script, style, svg, [role="complementary"]').forEach((node) => node.remove());

@@ -9,6 +9,7 @@
  */
 import { cleanText, queryAll, queryOptional, textOf, waitForCondition } from './domHelpers';
 import type { NaukriProfile } from '../shared/messages';
+import { sleep } from '../shared/sleep';
 
 const PROFILE_WAIT_MS = 15_000;
 const MIN_PROFILE_TEXT_CHARS = 1_500;
@@ -26,9 +27,9 @@ export async function waitForProfilePage(): Promise<void> {
   // personal details at the very bottom). One jump to the end can skip the ones in between.
   for (let step = 1; step <= PROFILE_SCROLL_STEPS; step += 1) {
     window.scrollTo(0, (document.body.scrollHeight * step) / PROFILE_SCROLL_STEPS);
-    await new Promise((resolve) => setTimeout(resolve, 400));
+    await sleep(400);
   }
-  await new Promise((resolve) => setTimeout(resolve, 1_500));
+  await sleep(1_500);
 }
 
 /**

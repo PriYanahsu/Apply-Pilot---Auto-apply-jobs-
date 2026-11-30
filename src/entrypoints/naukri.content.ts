@@ -9,7 +9,7 @@
 import { askJobApi, readAcpCompanyLink, readOpenedAddress } from '../naukri/readAcpPage';
 import { defineContentScript } from 'wxt/utils/define-content-script';
 import { SNAPSHOT_HTML_MAX_CHARS } from '../config';
-import { readSearchPage } from '../naukri/readSearchPage';
+import { readSearchPage, waitForSearchPage } from '../naukri/readSearchPage';
 import { readJobPage, waitForJobPage } from '../naukri/readJobPage';
 import { readProfilePage, waitForProfilePage } from '../naukri/readProfilePage';
 import { clickApply, clickCompanySite, detectApplyResult } from '../naukri/clickApply';
@@ -53,7 +53,7 @@ async function handleCommand(command: ContentCommand): Promise<CommandResult<unk
 async function runCommand(command: ContentCommand): Promise<unknown> {
   switch (command.type) {
     case 'PING': return { url: location.href };
-    case 'SCRAPE_SEARCH_PAGE': return { cards: readSearchPage() };
+    case 'SCRAPE_SEARCH_PAGE': return waitForSearchPage().then(() => ({ cards: readSearchPage() }));
     case 'SCRAPE_JOB_DETAIL': return waitForJobPage().then(() => readJobPage());
     case 'SCRAPE_PROFILE': return waitForProfilePage().then(() => readProfilePage());
     case 'CLICK_APPLY': return clickApply();
